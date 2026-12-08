@@ -162,6 +162,15 @@ class FakeClient:
     async def send_set_retry(self, **params: Any) -> None:
         self.sent.append(params)
 
+    # KClient's cumulative-state accessors (#132): setters read the value the
+    # printer last reported and fold what they commanded into the state the
+    # next frame is built from. `frame` is this fake's cumulative state.
+    def reported(self, key: str) -> Any:
+        return self.frame.get(key)
+
+    def assume(self, values: dict[str, Any]) -> None:
+        self.frame.update(values)
+
     async def request_boxs_info(self) -> None:
         return None
 
