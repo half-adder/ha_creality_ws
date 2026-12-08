@@ -323,6 +323,7 @@ def test_an_idle_printer_has_a_translated_current_object():
         data={"printFileName": ""},
         available=True,
         power_is_off=lambda: False,
+        paused_flag=lambda: False,
     )
     value = CurrentObjectSensor(coord).native_value
     assert value in _SENSOR_STRINGS["current_object"]["state"], value
