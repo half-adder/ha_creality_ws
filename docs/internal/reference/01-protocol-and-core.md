@@ -237,7 +237,7 @@ The cumulative `_state` (`:55`) is never cleared for the lifetime of the `KClien
 8. `await _check_notifications(payload)` inside try/except since R14. Before, an exception here aborted the rest of the frame, including the listener update, so entities froze on stale values while still available.
 9. `await _maybe_request_gcode_info()` (`:729`), deliberately above the throttle.
 10. Moonraker poll on a K2 Base every `MR_POLL_INTERVAL` (30 s), as an HA task (`:732-736`, section 3.5).
-11. Throttle: if `polling_rate > 0` and the job is busy, skip `async_update_listeners` unless `polling_rate` seconds passed since the last update (`:740-746`). Default `polling_rate = 0` (`const.py:315`) means every frame updates every entity.
+11. Throttle: if `polling_rate > 0` and a job is under way (`_job_under_way`, so not an idle printer that kept its last file name), skip `async_update_listeners` unless `polling_rate` seconds passed since the last update (`:740-746`). Default `polling_rate = 0` (`const.py:315`) means every frame updates every entity.
 
 ### 3.3 `merge_telemetry` and late discovery (`coordinator.py:569-594`)
 
@@ -253,13 +253,13 @@ Since R21 a `boxsInfo` whose set of boxes and slots differs from the last one (`
 
 ### 3.5 Moonraker fallback (`coordinator.py:2250-2279`)
 
-Only on a K2 Base. `GET http://<host>:7125/printer/objects/query?objects=temperature_fan%20chamber_fan` (`const.py:318-321`), 5 s timeout, HA's shared session. Reads `result.status["temperature_fan chamber_fan"].target` and, if it differs, `merge_telemetry({"targetBoxTemp": target})` + listener update. Skipped when `power_is_off()`. Failures are debug-logged only. Triggered only from the frame path, so it stops with the WebSocket.
+Only on a K2 Base. `GET http://<host>:7125/printer/objects/query?objects=temperature_fan%20chamber_fan` (`const.py:318-321`), 5 s timeout, HA's shared session. Reads `result.status["temperature_fan chamber_fan"].target`, writes it into the client's cumulative state (`KClient.assume`), and, if it differs, `merge_telemetry({"targetBoxTemp": target})` + listener update. The `assume` is what keeps it: the WebSocket never re-reports the key after the first frame, so a target last set from Home Assistant (also in that state, via `assume_commanded`) otherwise came back on the next frame of any kind. Skipped when `power_is_off()`. Failures are debug-logged only. Triggered only from the frame path, so it stops with the WebSocket.
 
 ### 3.6 Pause / resume queue (`coordinator.py:477-567`)
 
-- `request_pause`: already paused -> ignore; printing and not homing (`deviceState != 7`) -> send now, queue on failure; any other busy state -> queue; otherwise ignore with a WARNING.
-- `request_resume`: paused -> send now, queue on failure; other busy state -> queue; otherwise ignore.
-- `_flush_pending` (every frame): drop both queues once the job is not busy (`:544-551`), send a queued pause when `printing` (no homing check, unlike `request_pause`), send a queued resume when `paused`.
+- `request_pause`: already paused -> ignore; printing and not homing (`deviceState != 7`) -> send now, queue on failure; a job under way (`_job_under_way`: printing while homing, self-testing, or `processing` inside a job the stop watch has seen running and not yet called over) -> queue; otherwise ignore with a WARNING. `processing` alone does not queue: the printer idles in it after a job for as long as the file stays selected, and a press there used to fire into the next print.
+- `request_resume`: paused -> send now, queue on failure; job under way -> queue; otherwise ignore.
+- `_flush_pending` (every frame): drop both queues once no job is under way (`:544-551`), send a queued pause when `printing` (no homing check, unlike `request_pause`), send a queued resume when `paused`.
 - `BUSY_PRINT_STATES = {printing, paused, processing, self-testing}` (`utils.py:486`).
 
 ---

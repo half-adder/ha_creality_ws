@@ -778,5 +778,71 @@ def test_overlapping_reconnects_leave_one_loop_that_stop_ends():
     assert after == (0, 0), f"loops, sockets after stop(): {after}"
 
 
+def test_a_k2_base_chamber_target_polled_from_moonraker_is_not_reverted(monkeypatch):
+    """A K2 Base reports its chamber target only through the Moonraker poll,
+    and after the first full frame the WebSocket sends only changed keys. A
+    target set from Home Assistant was folded into the client's cumulative
+    state, the poll's later value went into coordinator.data alone, and the
+    next frame of any kind put the commanded value back: set 45 and the
+    control read 45 for good, 0 for a moment every 30 s."""
+    from custom_components.ha_creality_ws.coordinator import KCoordinator
+
+    coord_mod = sys.modules[KCoordinator.__module__]
+
+    polled = {"target": 0.0}
+
+    class _Resp:
+        status = 200
+
+        async def json(self):
+            return {"result": {"status": {"temperature_fan chamber_fan": {"target": polled["target"], "temperature": 30.0}}}}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+    monkeypatch.setattr(
+        coord_mod, "async_get_clientsession",
+        lambda _hass: types.SimpleNamespace(get=lambda _url, timeout=None: _Resp()),
+    )
+    monkeypatch.setattr(coord_mod, "async_dispatcher_send", lambda *_a, **_k: None)
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        hass = types.SimpleNamespace(
+            loop=loop,
+            states=types.SimpleNamespace(get=lambda _e: None),
+            async_create_task=lambda coro: coro.close(),
+        )
+        coord = KCoordinator(hass, host="192.0.2.7")
+        client = KClient("192.0.2.7", coord._handle_message)
+        coord.client = client
+        monkeypatch.setattr(coord, "_check_notifications", lambda _p: asyncio.sleep(0))
+        monkeypatch.setattr(coord, "power_is_off", lambda: False)
+
+        async def frame(delta):
+            await coord._handle_message(client._absorb(delta))
+
+        await frame({"model": "F021", "modelVersion": "printer hw ver:;printer sw ver:F021;", "targetBoxTemp": 0, "boxTemp": 30})
+        assert coord._is_k2_base is True
+
+        # Set from Home Assistant, as BoxTargetNumber does.
+        before = client.reported("targetBoxTemp")
+        coord.assume_commanded({"targetBoxTemp": 50}, reported_before={"targetBoxTemp": before})
+        assert coord.data["targetBoxTemp"] == 50
+
+        # The printer's target goes to 0 (touchscreen, end G-code); the poll sees it.
+        await coord._poll_moonraker_extras()
+        assert coord.data["targetBoxTemp"] == 0
+
+        # The next WebSocket frame does not carry targetBoxTemp.
+        await frame({"boxTemp": 31})
+        return coord.data["targetBoxTemp"]
+
+    assert asyncio.run(run()) == 0
+
+
 def teardown_module(_module):
     restore_stubs(__name__)

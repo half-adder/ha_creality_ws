@@ -684,6 +684,21 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             paused_flag=self._paused_flag,
         )
 
+    def _job_under_way(self, state: str) -> bool:
+        """Whether a job is running or starting, as opposed to merely named.
+
+        Narrower than ``BUSY_PRINT_STATES``: "processing" (state 0 with a file
+        name) is also what the printer idles in after a job, for as long as the
+        file stays selected, so on its own it says nothing. It counts only
+        inside a job the end watch has seen running and not yet called over.
+        A pause queued on "processing" alone stayed armed through the idle and
+        paused the next print on its first frame.
+        """
+        if state in REARM_JOB_STATES:
+            return True
+        watch = self._job_end_watch
+        return state == "processing" and watch.seen_running and not watch.ended
+
     def _recompute_paused_from_telemetry(self) -> None:
         """Update paused state from telemetry data."""
         d = self.data or {}
@@ -696,9 +711,10 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def request_pause(self) -> None:
         """Pause now if the printer is printing, or queue it if it is about to be.
 
-        Only queued while the job is still busy. Queuing a pause for a finished,
-        stopped or idle printer would leave it armed until the *next* print,
-        which would then pause itself the moment it started.
+        Only queued while a job is under way (`_job_under_way`). Queuing a
+        pause for a finished, stopped or idle printer (including one idling in
+        "processing" with its last file named) would leave it armed until the
+        *next* print, which would then pause itself the moment it started.
         """
         state = self._job_state()
 
@@ -717,7 +733,7 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 _LOGGER.warning("Pause send failed; queued. Error: %s", exc)
             return
 
-        if state in BUSY_PRINT_STATES:
+        if self._job_under_way(state):
             self._pending_pause = True
             _LOGGER.debug("Pause queued: printer is %s, not printing yet", state)
             return
@@ -727,7 +743,7 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def request_resume(self) -> None:
         """Resume now if the printer reports paused, or queue until it does.
 
-        Queued only while the job is busy, for the same reason as the pause
+        Queued only while a job is under way, for the same reason as the pause
         above: telemetry lags a pause the user just requested, but a resume left
         armed past the end of a job would fire into the next one.
         """
@@ -742,7 +758,7 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 _LOGGER.warning("Resume send failed; queued. Error: %s", exc)
             return
 
-        if state in BUSY_PRINT_STATES:
+        if self._job_under_way(state):
             self._pending_resume = True
             _LOGGER.debug("Resume queued: printer is %s, not paused yet", state)
             return
@@ -760,7 +776,7 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         # A queued action outlives the job it was meant for otherwise, and would
         # fire as soon as the next print started.
-        if (self._pending_pause or self._pending_resume) and state not in BUSY_PRINT_STATES:
+        if (self._pending_pause or self._pending_resume) and not self._job_under_way(state):
             _LOGGER.debug(
                 "Dropping queued pause/resume: the printer is %s and the job is over",
                 state,
@@ -998,7 +1014,7 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # --- Conditional Throttling (printing only) ---
         # Always update immediately when NOT printing; throttle entity updates only when printing
         now = self.hass.loop.time()
-        if self._polling_rate > 0 and job_state in BUSY_PRINT_STATES:
+        if self._polling_rate > 0 and self._job_under_way(job_state):
             if (now - self._last_update_ts) < self._polling_rate:
                 return  # Skip listener update to reduce CPU usage while printing
         
@@ -2919,6 +2935,13 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     fan = status.get("temperature_fan chamber_fan")
                     if fan and "target" in fan:
                         target = fan["target"]
+                        # Into the client's cumulative state as well, as
+                        # assume_commanded does (#132): every frame is built
+                        # from it, and the WebSocket never re-reports this key
+                        # after the first frame. A target last set from Home
+                        # Assistant would otherwise ride back in on the next
+                        # frame of any kind, over the value polled here.
+                        self.client.assume({"targetBoxTemp": target})
                         # Only update if it's different to avoid unnecessary listener triggers
                         if self.data.get("targetBoxTemp") != target:
                             _LOGGER.debug("Updated targetBoxTemp from Moonraker: %s", target)

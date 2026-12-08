@@ -66,6 +66,15 @@ def test_frames_outside_a_print_update_every_time(monkeypatch):
     assert len(c.updates) == 3
 
 
+def test_a_printer_idle_after_its_job_updates_every_time(monkeypatch):
+    """State 0 with the last file still named and the progress reset derives
+    as "processing", which the throttle read as printing: an idle printer was
+    held to the polling rate for as long as the file stayed selected."""
+    c, hass = _coord(monkeypatch, polling_rate=5)
+    _frames(c, hass, dict(PRINTING, state=0, printProgress=0), [0, 1, 2])
+    assert len(c.updates) == 3
+
+
 def test_a_polling_rate_of_zero_updates_every_frame(monkeypatch):
     c, hass = _coord(monkeypatch, polling_rate=0)
     _frames(c, hass, PRINTING, [0, 1, 2])
