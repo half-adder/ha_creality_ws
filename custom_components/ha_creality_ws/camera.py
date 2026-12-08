@@ -150,6 +150,9 @@ WEBRTC_PROBE_TTL = 5.0
 WEBRTC_PROBE_TIMEOUT = 3.0
 SNAPSHOT_BACKOFF_START = 30.0
 SNAPSHOT_BACKOFF_MAX = 600.0
+# How often stream_source() asks go2rtc whether it still has the stream. An HLS
+# worker retrying calls it in a loop, and go2rtc's API is not to be hammered.
+GO2RTC_STREAM_RECHECK = 30.0
 # Silent strikes further apart than this are separate moments, not one lasting
 # silence: a printer booting twice an evening apart (#134). With a dashboard
 # open, the back-off above still checks at least this often.
@@ -491,6 +494,8 @@ class CrealityWebRTCCamera(_BaseCamera):
         self._snapshot_backoff: float = 0.0
         # (loop time, answered) of the last probe of the printer's endpoint.
         self._webrtc_probe: tuple[float, bool] | None = None
+        # Loop time go2rtc's stream list was last read; see stream_source().
+        self._stream_checked_at: float = 0.0
 
         # Initialize go2rtc client (will be set up in async_added_to_hass)
         self._go2rtc_client: Go2RtcRestClient | None = None
@@ -650,8 +655,28 @@ class CrealityWebRTCCamera(_BaseCamera):
         """
         if not self._uses_go2rtc_webrtc_bridge():
             return None
-        await self._ensure_stream_configured()
+        await self._ensure_stream_configured(recheck=True)
         return self._rtsp_stream_url()
+
+    async def _recheck_go2rtc_stream(self) -> None:
+        """Mark the stream for re-adding if go2rtc has lost it (restarted).
+
+        For stream_source(), through `_ensure_stream_configured`: HLS and camera.record never take a snapshot, so
+        without this they were handed an RTSP URL for a stream go2rtc no
+        longer had until something else noticed. At most once per
+        GO2RTC_STREAM_RECHECK, and not while the printer's endpoint is down:
+        a stream added back then would have the HLS worker make go2rtc dial a
+        printer that is not answering, and every failed dial leaks (#133, R92).
+        """
+        if not self._stream_name or self._force_recreate_stream or not self._go2rtc_client:
+            return
+        now = asyncio.get_running_loop().time()
+        if now - self._stream_checked_at < GO2RTC_STREAM_RECHECK:
+            return
+        if not await self._printer_webrtc_answering():
+            return
+        self._stream_checked_at = now
+        await self._recreate_if_go2rtc_lost_stream()
 
     async def async_added_to_hass(self) -> None:
         """Configure go2rtc stream when camera is added to Home Assistant.
@@ -1064,8 +1089,11 @@ class CrealityWebRTCCamera(_BaseCamera):
 
 
 
-    async def _ensure_stream_configured(self) -> None:
+    async def _ensure_stream_configured(self, *, recheck: bool = False) -> None:
         """Ensure the go2rtc stream is configured using HA's go2rtc client.
+
+        `recheck` (stream_source) first asks go2rtc whether it still has the
+        stream; see `_recheck_go2rtc_stream`.
 
         Serialized: stream_source(), still-image capture and WebRTC offer
         handling all call this, and HA can drive them concurrently. Before
@@ -1073,6 +1101,8 @@ class CrealityWebRTCCamera(_BaseCamera):
         recreate) the same go2rtc stream, and one failing would set
         _force_recreate_stream while the other had just succeeded.
         """
+        if recheck:
+            await self._recheck_go2rtc_stream()
         if self._stream_name and not self._force_recreate_stream:
             return  # Already configured, no lock needed for the common path
 
@@ -1124,6 +1154,7 @@ class CrealityWebRTCCamera(_BaseCamera):
         try:
             # Check if stream already exists
             streams = await self._go2rtc_client.streams.list()
+            self._stream_checked_at = asyncio.get_running_loop().time()
             
             recreate_needed = self._force_recreate_stream or stream_name not in streams
             

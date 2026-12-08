@@ -945,6 +945,85 @@ def test_a_snapshot_that_fails_with_the_stream_in_place_does_not_recreate_it():
     assert cam._snapshot_backoff == 60.0
 
 
+def _counting_lists(store):
+    calls = []
+    real = store.list
+
+    async def counted():
+        calls.append(1)
+        return await real()
+
+    store.list = counted
+    return calls
+
+
+def test_hls_adds_a_stream_go2rtc_lost_again_without_a_snapshot():
+    """stream_source() took the configured fast path and handed HLS and
+    camera.record an RTSP URL for a stream go2rtc had forgotten; only a failed
+    snapshot noticed, and nothing may ever take one."""
+    import asyncio
+
+    store = _Go2RtcStore()
+    cam = _go2rtc_snapshot_camera(store)
+
+    async def run():
+        url = await cam.stream_source()
+        name = cam._stream_name
+        assert url == f"rtsp://127.0.0.1:18554/{name}" and store.adds == 1
+        store.streams.clear()  # go2rtc restarted
+        cam._stream_checked_at = -1e9  # past the check interval
+        assert await cam.stream_source() == url
+        assert name in store.streams and store.adds == 2
+        cam._go2rtc_client.get_jpeg_snapshot.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_hls_retrying_asks_go2rtc_for_its_streams_at_most_once_an_interval():
+    import asyncio
+
+    store = _Go2RtcStore()
+    cam = _go2rtc_snapshot_camera(store)
+
+    async def run():
+        await cam.stream_source()
+        lists = _counting_lists(store)
+        store.streams.clear()
+        for _ in range(20):
+            await cam.stream_source()
+        assert lists == [], "a stream just added is not checked again at once"
+        cam._stream_checked_at = -1e9
+        for _ in range(20):
+            await cam.stream_source()
+        assert store.adds == 2
+        assert len(lists) == 2, "one check, then the add's own listing"
+
+    asyncio.run(run())
+
+
+def test_hls_does_not_add_a_lost_stream_while_the_printers_endpoint_is_down():
+    """Adding it back would have the HLS worker make go2rtc dial a printer
+    that is not answering, and every failed dial leaks (#133, R92)."""
+    import asyncio
+
+    store = _Go2RtcStore()
+    cam = _go2rtc_snapshot_camera(store)
+
+    async def run():
+        await cam.stream_source()
+        store.streams.clear()
+        cam._printer_webrtc_answering.return_value = False
+        cam._stream_checked_at = -1e9
+        await cam.stream_source()
+        assert store.adds == 1 and store.streams == {}
+        # The printer answers again: the next call adds it.
+        cam._printer_webrtc_answering.return_value = True
+        await cam.stream_source()
+        assert store.adds == 2
+
+    asyncio.run(run())
+
+
 # --------------------------------------------------------------------------- #
 # go2rtc signalling over its WebSocket, with ICE servers and trickle (#134)
 # --------------------------------------------------------------------------- #
