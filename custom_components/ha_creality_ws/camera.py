@@ -905,6 +905,7 @@ class CrealityWebRTCCamera(_BaseCamera):
 
         except Go2RtcClientError as err:
             _LOGGER.warning("ha_creality_ws: go2rtc client error getting snapshot: %s", err)
+            await self._recreate_if_go2rtc_lost_stream()
         except Exception as exc:
             _LOGGER.warning("ha_creality_ws: unexpected error getting snapshot: %s", exc)
         finally:
@@ -914,6 +915,34 @@ class CrealityWebRTCCamera(_BaseCamera):
                 self._note_snapshot(ok)
 
         return await self._fallback_image()
+
+    async def _recreate_if_go2rtc_lost_stream(self) -> None:
+        """After a failed snapshot, mark the stream for recreation if go2rtc lost it.
+
+        go2rtc restarting under a running Home Assistant forgets every stream
+        added over its API, and its frame.jpeg then answers 404. Without this
+        only a WebSocket offer noticed, so snapshots, HLS and camera.record
+        stayed dead until someone opened the live view. Asked of go2rtc's own
+        stream list rather than read from the error: the client library raises
+        a bare Go2RtcClientError. A stream still listed means the printer's
+        camera failed, which a re-add would not mend. The next caller of
+        `_ensure_stream_configured` adds it again; adding a stream dials
+        nothing, and the snapshot back-off still governs the next dial.
+        """
+        name = self._stream_name
+        if not name or self._force_recreate_stream or not self._go2rtc_client:
+            return
+        try:
+            streams = await self._go2rtc_client.streams.list()
+        except Exception as exc:  # pylint: disable=broad-except
+            _LOGGER.debug("ha_creality_ws: cannot list go2rtc streams: %s", exc)
+            return
+        if name not in streams:
+            _LOGGER.warning(
+                "ha_creality_ws: go2rtc no longer has stream '%s' (restarted?); adding it again",
+                name,
+            )
+            self._force_recreate_stream = True
 
     def _note_snapshot(self, ok: bool) -> None:
         """Clear the snapshot back-off on success; start or double it on failure."""

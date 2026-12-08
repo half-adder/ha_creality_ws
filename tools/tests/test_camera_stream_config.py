@@ -836,6 +836,115 @@ def test_no_go2rtc_snapshot_while_the_printers_endpoint_is_down():
     cam._go2rtc_client.get_jpeg_snapshot.assert_not_awaited()
 
 
+class _Go2RtcStore:
+    """go2rtc's stream store as its REST API shows it."""
+
+    def __init__(self):
+        from types import SimpleNamespace
+
+        self._ns = SimpleNamespace
+        self.streams = {}
+        self.adds = 0
+
+    async def list(self):
+        return {
+            name: self._ns(producers=[self._ns(url=src)])
+            for name, src in self.streams.items()
+        }
+
+    async def add(self, name, sources):
+        self.adds += 1
+        self.streams[name] = sources
+
+    async def delete(self, name):
+        self.streams.pop(name, None)
+
+
+def _go2rtc_snapshot_camera(store):
+    """A go2rtc camera whose frame.jpeg answers like go2rtc: 404 for a stream
+    the store does not have, raised as the client library raises it (a bare
+    Go2RtcClientError, the HTTP error only as its cause)."""
+    import custom_components.ha_creality_ws.camera as camera_mod
+
+    from types import SimpleNamespace
+
+    cam = _camera()
+    cam.coordinator = SimpleNamespace(power_is_off=lambda: False, available=True)
+    cam._last_frame = None
+    cam._printer_webrtc_answering = AsyncMock(return_value=True)
+    cam._go2rtc_client = MagicMock()
+    cam._go2rtc_client.streams = store
+    cam._go2rtc_is_ha_managed = True
+    cam._go2rtc_server_url = "http://localhost:11984/"
+    cam.printer_down = False
+
+    async def frame_jpeg(name, width=None, height=None):
+        if name not in store.streams:
+            cause = Exception("404, message='Not Found'")
+            cause.status = 404
+            raise camera_mod.Go2RtcClientError() from cause
+        if cam.printer_down:
+            cause = Exception("500, message='Internal Server Error'")
+            cause.status = 500
+            raise camera_mod.Go2RtcClientError() from cause
+        return _JPEG
+
+    cam._go2rtc_client.get_jpeg_snapshot = AsyncMock(side_effect=frame_jpeg)
+    return cam
+
+
+def test_a_stream_go2rtc_lost_is_added_again_after_a_failed_snapshot():
+    """go2rtc restarting under a running Home Assistant forgets the streams
+    added over its API. Only a WebSocket offer noticed: every snapshot failed
+    and stream_source() kept handing out an RTSP URL for a stream that no
+    longer existed, so HLS, camera.record and notification snapshots stayed
+    dead until someone opened the live view."""
+    import asyncio
+
+    store = _Go2RtcStore()
+    cam = _go2rtc_snapshot_camera(store)
+
+    async def run():
+        assert await cam.async_camera_image() == _JPEG
+        name = cam._stream_name
+        store.streams.clear()  # go2rtc restarted
+        cam._last_snapshot_ts = -1e9  # past the throttle
+        await cam.async_camera_image()
+        assert cam._snapshot_retry_at > 0, "the back-off still applies"
+        assert cam._force_recreate_stream is True, (
+            "a snapshot that found the stream missing did not mark it for recreation"
+        )
+        # The next caller, here HLS, adds it again and gets a URL that works.
+        assert await cam.stream_source() == f"rtsp://127.0.0.1:18554/{name}"
+        assert name in store.streams
+        cam._snapshot_retry_at = 0.0  # the hold-off has passed
+        assert await cam.async_camera_image() == _JPEG
+
+    asyncio.run(run())
+
+
+def test_a_snapshot_that_fails_with_the_stream_in_place_does_not_recreate_it():
+    """The printer's camera failing is not go2rtc losing the stream: nothing
+    to re-add, and the back-off alone governs the next dial (#133)."""
+    import asyncio
+
+    store = _Go2RtcStore()
+    cam = _go2rtc_snapshot_camera(store)
+
+    async def run():
+        await cam.async_camera_image()
+        cam.printer_down = True
+        cam._last_snapshot_ts = -1e9
+        await cam.async_camera_image()
+        cam._snapshot_retry_at = 0.0
+        await cam.async_camera_image()
+
+    asyncio.run(run())
+    assert cam._force_recreate_stream is False
+    assert store.adds == 1
+    assert cam._snapshot_backoff == 60.0
+
+
 # --------------------------------------------------------------------------- #
 # go2rtc signalling over its WebSocket, with ICE servers and trickle (#134)
 # --------------------------------------------------------------------------- #
