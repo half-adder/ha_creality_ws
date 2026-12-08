@@ -178,7 +178,7 @@ All writes go through `KEntity._send` (`coordinator.send_command` around `client
 
 | key | translation_key | Reads | Writes | Color modes | Gate |
 |---|---|---|---|---|---|
-| `light` | `light` | `lightSw > 0` (`:62-73`) | on: `lightSw=1`; dim: `lightSw=1` then `gcodeCmd="SET_PIN PIN=<led_pin> VALUE=<b/255>"`; off: `lightSw=0` (`:89-116`) | `ONOFF`, or `BRIGHTNESS` when `_cached_has_brightness_control` and a `_cached_led_pin` exist (`:28-32`, `:52-57`) | `_cached_has_light` (default True) or live `lightSw` at setup (`:19-26`); no late discovery |
+| `light` | `light` | `lightSw > 0` (`:62-73`) | on: `lightSw=1`; dim: `lightSw=1` then `gcodeCmd="SET_PIN PIN=<led_pin> VALUE=<b/255>"`; off: `lightSw=0`; each then `assume_commanded` on `lightSw` (#132) (`:89-138`) | `ONOFF`, or `BRIGHTNESS` when `_cached_has_brightness_control` and a `_cached_led_pin` exist (`:28-32`, `:52-57`) | `_cached_has_light` (default True) or live `lightSw` at setup (`:19-26`); no late discovery |
 
 Brightness is remembered in memory only (`:60`, `:79-87`); reported as 255 after a restart.
 
