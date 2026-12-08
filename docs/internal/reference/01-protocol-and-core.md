@@ -253,7 +253,7 @@ Since R21 a `boxsInfo` whose set of boxes and slots differs from the last one (`
 
 ### 3.5 Moonraker fallback (`coordinator.py:2250-2279`)
 
-Only on a K2 Base. `GET http://<host>:7125/printer/objects/query?objects=temperature_fan%20chamber_fan` (`const.py:318-321`), 5 s timeout, HA's shared session. Reads `result.status["temperature_fan chamber_fan"].target` and, if it differs, `merge_telemetry({"targetBoxTemp": target})` + listener update. Skipped when `power_is_off()`. Failures are debug-logged only. Triggered only from the frame path, so it stops with the WebSocket.
+Only on a K2 Base. `GET http://<host>:7125/printer/objects/query?objects=temperature_fan%20chamber_fan` (`const.py:318-321`), 5 s timeout, HA's shared session. Reads `result.status["temperature_fan chamber_fan"].target`, writes it into the client's cumulative state (`KClient.assume`), and, if it differs, `merge_telemetry({"targetBoxTemp": target})` + listener update. The `assume` is what keeps it: the WebSocket never re-reports the key after the first frame, so a target last set from Home Assistant (also in that state, via `assume_commanded`) otherwise came back on the next frame of any kind. Skipped when `power_is_off()`. Failures are debug-logged only. Triggered only from the frame path, so it stops with the WebSocket.
 
 ### 3.6 Pause / resume queue (`coordinator.py:477-567`)
 

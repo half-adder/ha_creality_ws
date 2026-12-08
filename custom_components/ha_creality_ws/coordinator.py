@@ -2935,6 +2935,13 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     fan = status.get("temperature_fan chamber_fan")
                     if fan and "target" in fan:
                         target = fan["target"]
+                        # Into the client's cumulative state as well, as
+                        # assume_commanded does (#132): every frame is built
+                        # from it, and the WebSocket never re-reports this key
+                        # after the first frame. A target last set from Home
+                        # Assistant would otherwise ride back in on the next
+                        # frame of any kind, over the value polled here.
+                        self.client.assume({"targetBoxTemp": target})
                         # Only update if it's different to avoid unnecessary listener triggers
                         if self.data.get("targetBoxTemp") != target:
                             _LOGGER.debug("Updated targetBoxTemp from Moonraker: %s", target)
