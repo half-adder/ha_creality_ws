@@ -2125,6 +2125,12 @@ class KCFSCard extends HTMLElement {
       if (overlay.close && overlay.open) overlay.close();
       if (overlay.remove) overlay.remove();
       if (this._dialogEl === overlay) this._dialogEl = null;
+      // A toast raised while the dialog was open sits inside it, and would go
+      // with it: "Material saved" is raised just before a save closes the
+      // dialog. Move it onto the card for the rest of its time.
+      if (this._toastEl && this._toastEl.parentNode === overlay) {
+        this._root.appendChild(this._toastEl);
+      }
       if (opener && opener.focus) opener.focus();
     };
     const onKeyDown = (ev) => {

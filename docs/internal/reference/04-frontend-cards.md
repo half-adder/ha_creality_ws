@@ -374,7 +374,7 @@ Clicking a spool, bay or external row opens more-info for its entity (`:2436-244
 5. **Presets** (`_renderPresets`, `:2244-2329`; `ColourPresetsManager`, `:118-183`): 12 Creality standard colours plus user presets in localStorage `k-cfs-colour-presets`, one shared store per page (`sharedPresets`, `:194-198`), created lazily. Custom presets are deleted by right-click (`contextmenu`) only. `rename()` (`:156-163`) has no caller outside tests.
 6. **Save** (`_saveMaterial`, `:2335-2402`): validates type, temperature order and 6-digit hex; calls `ha_creality_ws.set_cfs_material` with `device_id, box_id, slot_id, type` and the optional `name, vendor, color, min_temp, max_temp, pressure, rfid`; then `ha_creality_ws.request_cfs_info`. Errors become toasts.
 
-Toasts (`_showToast`, `:1978-1995`): one at a time, 4 s, `position: absolute` at the bottom of the card host, `z-index: 110` (above the overlay, guarded by `test_a_toast_is_stacked_above_the_edit_overlay`), `role="status"` and `aria-live="polite"` (R42).
+Toasts (`_showToast`, `:1978-1995`): one at a time, 4 s, `position: absolute` at the bottom of the card host, `z-index: 110` (above the overlay, guarded by `test_a_toast_is_stacked_above_the_edit_overlay`), `role="status"` and `aria-live="polite"` (R42). A toast raised while the edit dialog is open goes inside the dialog; closing the dialog moves it onto the card, so "Material saved" (raised just before a save closes the dialog) stays visible.
 
 ### Layout and sizing
 

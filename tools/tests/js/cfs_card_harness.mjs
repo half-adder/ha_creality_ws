@@ -144,10 +144,13 @@ class FakeElement {
   }
   get innerHTML() { return this._html; }
   appendChild(child) {
+    // A real appendChild moves a node that already has a parent.
+    if (child._parent && child.remove) child.remove();
     child._parent = this;
     this.children.push(child);
     return child;
   }
+  get parentNode() { return this._parent || null; }
   /** Real elements have this, and the card relies on it to dismiss dialogs/toasts. */
   remove() {
     const siblings = this._parent?.children;
