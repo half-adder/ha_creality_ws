@@ -171,7 +171,9 @@ def test_temperature_limits_follow_the_printer_once_it_reports_them():
     # And the setters clamp to them, not to the defaults.
     _run(nozzle.async_set_native_value(340))
     _run(bed.async_set_native_value(115))
+    _run(box.async_set_native_value(75))
     assert coord.client.sent == [
         {"nozzleTempControl": 340},
         {"bedTempControl": {"num": 0, "val": 115}},
+        {"boxTempControl": 75},
     ]

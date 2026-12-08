@@ -309,7 +309,7 @@ class BoxTargetNumber(_LiveMaxTemp, KEntity, NumberEntity):
         v = int(round(value))
 
         v = max(int(self._attr_native_min_value or 0), v)
-        max_v = self._attr_native_max_value
+        max_v = self.native_max_value
         if max_v is not None:
             v = min(int(max_v), v)
 
