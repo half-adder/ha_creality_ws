@@ -151,3 +151,31 @@ def test_the_start_trace_clears_the_last_jobs_card_and_starts_on_its_own_tag():
     cards = [(t, tag) for t, tag, m in live if m != CLEAR_NOTIFICATION_MARKER]
     assert cards and all(tag.endswith("_1792915744_live") for _t, tag in cards)
     assert not any(tag.endswith("_1792915744_live") for tag in cleared)
+
+
+def test_the_current_object_clears_when_the_print_ends():
+    """A K1C keeps printFileName and current_object after the job ends, so
+    the sensor kept the last object name while the printer sat finished."""
+    from types import SimpleNamespace
+
+    from custom_components.ha_creality_ws.sensor import CurrentObjectSensor
+
+    merged: dict = {}
+    lines = (FIXTURES / "k1c_print_end.jsonl").read_text(encoding="utf-8").splitlines()[1:]
+    coord = SimpleNamespace(
+        client=SimpleNamespace(_host="10.0.0.5"),
+        data=merged,
+        available=True,
+        power_is_off=lambda: False,
+        paused_flag=lambda: False,
+    )
+    sensor = CurrentObjectSensor(coord)
+    seen = []
+    for line in lines:
+        merged.update(coerce_numbers(json.loads(line)["frame"]))
+        seen.append(sensor.native_value)
+    # The object is shown while printing, then cleared at the end.
+    assert "BODY1_ID_0_COPY_0" in seen
+    assert derive_print_state(merged) == "completed"
+    assert merged["current_object"] == "BODY1_ID_0_COPY_0"
+    assert sensor.native_value == "not_printing"

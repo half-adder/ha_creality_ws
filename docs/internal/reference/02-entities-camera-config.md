@@ -104,7 +104,7 @@ Unique id is always `<host>-<key>`. "Default" availability is the `KEntity` rule
 | `print_job_time` | `PrintJobTimeSensor` (`:495-513`) | `printJobTime` | DURATION / s / MEASUREMENT | `int()` |
 | `print_left_time` | `PrintLeftTimeSensor` (`:515-533`) | `printLeftTime` | DURATION / s / MEASUREMENT | not cleared when idle |
 | `real_time_flow` | `RealTimeFlowSensor` (`:535-549`) | `realTimeFlow` | none / `mm³/s` / MEASUREMENT | no device class on purpose (`:538`) |
-| `current_object` | `CurrentObjectSensor` (`:552-585`) | `current_object` or `currentObject` | none | returns the slug `not_printing` (state translation "Not printing") when there is no file, `None` while unavailable (R33); attribute `excluded_objects` from `excluded_objects_list` or `excluded_objects` |
+| `current_object` | `CurrentObjectSensor` (`:552-585`) | `current_object` or `currentObject` | none | returns the slug `not_printing` (state translation "Not printing") whenever `derive_activity_state` is not in `BUSY_PRINT_STATES` (a K1C keeps `printFileName` and `current_object` after a job ends), `None` while busy with no object or while unavailable (R33); attribute `excluded_objects` from `excluded_objects_list` or `excluded_objects` |
 | `object_count` | `ObjectCountSensor` (`:588-631`) | `objects_list` / `objectsList` / `objects` | none / none / MEASUREMENT | `objects` arrives as a JSON string with polygons on a K1C and is `json.loads`-ed on every state write (`:613-619`) |
 | `print_control` | `KPrintControlSensor` (`:634-662`) | coordinator pending flags | ENUM, DIAGNOSTIC (R36) | states `queued` / `ok`, `None` when unreachable; attributes `pending_pause`, `pending_resume`, `paused`, `status_raw_state`, `status_raw_deviceState`, `print_file`, `progress` |
 
@@ -164,7 +164,7 @@ Box loop rule (`sensor.py:936-946`): the `type == 1` box is skipped in the per-b
 |---|---|---|---|---|---|---|
 | `print_tuning_pct` | `PrintTuningPercent` | `print_tuning_pct` ("Speed Factor") | `curFeedratePct` | `setFeedratePct=v` only (R26; it used to write flow too) | SLIDER, 1-200, step 1, % | always |
 | `flow_rate_pct` | `FlowRatePercent` | `flow_rate_pct` ("Flow Factor") | `curFlowratePct` | `setFlowratePct=v` (R26) | SLIDER, 1-200, step 1, % | always |
-| `nozzle_target` | `NozzleTargetNumber` (`:158-193`) | `nozzle_target` | `targetNozzleTemp` | `nozzleTempControl=v`, then `assume_commanded` (R32 order; client state too, #132) | BOX, 0..max (cached/live `maxNozzleTemp`, default 300, read once in `__init__`), C, TEMPERATURE | always |
+| `nozzle_target` | `NozzleTargetNumber` (`:158-193`) | `nozzle_target` | `targetNozzleTemp` | `nozzleTempControl=v`, then `assume_commanded` (R32 order; client state too, #132) | BOX, 0..max (cached/live `maxNozzleTemp`, default 300; read on every use by `_LiveMaxTemp`, as are the bed and chamber limits), C, TEMPERATURE | always |
 | `bed_target_0` | `BedTargetNumber` (`:196-233`) | `bed_target` | `targetBedTemp0` | `bedTempControl={"num": 0, "val": v}`, then `assume_commanded` | BOX, 0..max (default 100), C | always (index 0 only, `:30`) |
 | `box_target` | `BoxTargetNumber` (`:236-286`) | `chamber_target` | `targetBoxTemp` | `boxTempControl=v`, then `assume_commanded` (which goes through `merge_telemetry`) | BOX, 0..max (cached/live `maxBoxTemp`, default 60), C | `_chamber_entities`: never for the K1 family (R71: the K1C reports `targetBoxTemp` but has no heater; a leftover entity is removed at setup); otherwise `_cached_has_chamber_control` (legacy `_cached_has_box_control`) or live `targetBoxTemp`; with cache only, also needs a max; re-run on discovery |
 
@@ -178,7 +178,7 @@ All writes go through `KEntity._send` (`coordinator.send_command` around `client
 
 | key | translation_key | Reads | Writes | Color modes | Gate |
 |---|---|---|---|---|---|
-| `light` | `light` | `lightSw > 0` (`:62-73`) | on: `lightSw=1`; dim: `lightSw=1` then `gcodeCmd="SET_PIN PIN=<led_pin> VALUE=<b/255>"`; off: `lightSw=0` (`:89-116`) | `ONOFF`, or `BRIGHTNESS` when `_cached_has_brightness_control` and a `_cached_led_pin` exist (`:28-32`, `:52-57`) | `_cached_has_light` (default True) or live `lightSw` at setup (`:19-26`); no late discovery |
+| `light` | `light` | `lightSw > 0` (`:62-73`) | on: `lightSw=1`; dim: `lightSw=1` then `gcodeCmd="SET_PIN PIN=<led_pin> VALUE=<b/255>"`; off: `lightSw=0`; each then `assume_commanded` on `lightSw` (#132) (`:89-138`) | `ONOFF`, or `BRIGHTNESS` when `_cached_has_brightness_control` and a `_cached_led_pin` exist (`:28-32`, `:52-57`) | `_cached_has_light` (default True) or live `lightSw` at setup (`:19-26`); no late discovery |
 
 Brightness is remembered in memory only (`:60`, `:79-87`); reported as 255 after a restart.
 

@@ -6,7 +6,9 @@ import math
 from collections.abc import Callable, Mapping
 from typing import Any
 from .utils import (
+    BUSY_PRINT_STATES as _BUSY_PRINT_STATES,
     build_spool_key as _build_spool_key,
+    derive_activity_state as _derive_activity_state,
     derive_print_state as _derive_print_state,
     format_filament_label as _format_filament_label,
     PRINT_STATES as _PRINT_STATES,
@@ -613,15 +615,23 @@ class CurrentObjectSensor(KEntity, SensorEntity):
         d = self.coordinator.data or {}
         v = d.get("current_object") or d.get("currentObject")
 
-        # If no current object and printer is not printing, say so: a state
-        # translation turns the slug into "Not printing" (R33).
+        # Not printing, say so: a state translation turns the slug into "Not
+        # printing" (R33). Gated on the job state, not on printFileName or the
+        # object: a K1C keeps both after a job ends, and the last object name
+        # stayed on a finished printer. The activity state, so a stale error
+        # code does not hide the object for a whole print.
+        state = _derive_activity_state(
+            d,
+            power_off=self.coordinator.power_is_off(),
+            available=self.coordinator.available,
+            paused_flag=self.coordinator.paused_flag(),
+        )
+        if state not in _BUSY_PRINT_STATES:
+            return "not_printing"
+
         # Firmware may send this as a non-string (e.g. an int object index), so
         # only run the whitespace check on actual strings to avoid AttributeError.
         if not v or (isinstance(v, str) and not v.strip()):
-            # Check if printer is actually printing
-            fname = d.get("printFileName") or ""
-            if not fname:
-                return "not_printing"
             return None
 
         return str(v)

@@ -91,9 +91,10 @@ class _KLight(KEntity, LightEntity):
         brightness = kwargs.get(ATTR_BRIGHTNESS)
         if brightness is None or not self._led_pin:
             # Plain on: the lightSw switch turns the LED to full brightness.
+            before = self.coordinator.client.reported("lightSw")
             await self._send(lightSw=1)
             self._brightness = 255
-            self.async_write_ha_state()
+            self._assume_switched(1, before)
             return
 
         b = max(0, min(255, int(brightness)))
@@ -105,12 +106,27 @@ class _KLight(KEntity, LightEntity):
         # Creality lightSw state. Send lightSw=1 first so on/off telemetry stays
         # in sync, then apply the dim level. Telemetry never reports the level,
         # so remember it to report brightness back to HA.
+        before = self.coordinator.client.reported("lightSw")
         await self._send(lightSw=1)
         value = round(b / 255, 4)
         await self._send(gcodeCmd=f"SET_PIN PIN={self._led_pin} VALUE={value}")
         self._brightness = b
-        self.async_write_ha_state()
+        self._assume_switched(1, before)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off the light."""
+        before = self.coordinator.client.reported("lightSw")
         await self._send(lightSw=0)
+        self._assume_switched(0, before)
+
+    def _assume_switched(self, value: int, before: Any) -> None:
+        """Show the lightSw just sent until the printer reports it (#132).
+
+        is_on reads telemetry, which still held the old lightSw when the state
+        was written, so a light just turned on showed "off" until the next
+        frame. A value the printer reported during the send is kept.
+        """
+        self.coordinator.assume_commanded(
+            {"lightSw": value}, reported_before={"lightSw": before}
+        )
+        self.async_write_ha_state()
