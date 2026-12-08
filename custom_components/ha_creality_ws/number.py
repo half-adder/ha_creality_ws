@@ -170,7 +170,25 @@ class FlowRatePercent(PrintTuningPercent):
 
 
 # ---------- Temperature targets (BOX inputs) ----------
-class NozzleTargetNumber(KEntity, NumberEntity):
+class _LiveMaxTemp:
+    """The target's upper limit, read on every use rather than once at setup.
+
+    An entry set up while the printer was off or not yet connected has no
+    maxima cached, and the defaults chosen in __init__ then stayed for the
+    whole session after the printer reported its own. Cached or live value per
+    field (`_get_cached_max_temps`), else the __init__ fallback.
+    """
+    _max_temp_key: str
+
+    @property
+    def native_max_value(self) -> float:
+        value = self._get_cached_max_temps().get(self._max_temp_key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value)
+        return self._attr_native_max_value
+
+
+class NozzleTargetNumber(_LiveMaxTemp, KEntity, NumberEntity):
     _attr_translation_key = "nozzle_target"
     _attr_icon = "mdi:thermometer"
     _attr_mode = NumberMode.BOX
@@ -178,6 +196,7 @@ class NozzleTargetNumber(KEntity, NumberEntity):
     _attr_device_class = NumberDeviceClass.TEMPERATURE
     _attr_native_min_value = 0.0
     _attr_native_step = 1.0
+    _max_temp_key = "max_nozzle_temp"
 
     def __init__(self, coordinator) -> None:
         super().__init__(coordinator, unique_id="nozzle_target")
@@ -198,7 +217,7 @@ class NozzleTargetNumber(KEntity, NumberEntity):
     async def async_set_native_value(self, value: float) -> None:
         v = int(round(value))
         v = max(int(self._attr_native_min_value or 0), v)
-        max_v = self._attr_native_max_value
+        max_v = self.native_max_value
         if max_v is not None:
             v = min(int(max_v), v)
 
@@ -210,7 +229,7 @@ class NozzleTargetNumber(KEntity, NumberEntity):
         )
 
 
-class BedTargetNumber(KEntity, NumberEntity):
+class BedTargetNumber(_LiveMaxTemp, KEntity, NumberEntity):
     _attr_translation_key = "bed_target"
     _attr_icon = "mdi:radiator"
     _attr_mode = NumberMode.BOX
@@ -218,6 +237,7 @@ class BedTargetNumber(KEntity, NumberEntity):
     _attr_device_class = NumberDeviceClass.TEMPERATURE
     _attr_native_min_value = 0.0
     _attr_native_step = 1.0
+    _max_temp_key = "max_bed_temp"
 
     def __init__(self, coordinator, bed_index: int = 0) -> None:
         super().__init__(coordinator, unique_id=f"bed_target_{bed_index}")
@@ -240,7 +260,7 @@ class BedTargetNumber(KEntity, NumberEntity):
     async def async_set_native_value(self, value: float) -> None:
         v = int(round(value))
         v = max(int(self._attr_native_min_value or 0), v)
-        max_v = self._attr_native_max_value
+        max_v = self.native_max_value
         if max_v is not None:
             v = min(int(max_v), v)
 
@@ -250,7 +270,7 @@ class BedTargetNumber(KEntity, NumberEntity):
         self.coordinator.assume_commanded({key: v}, reported_before={key: before})
 
 
-class BoxTargetNumber(KEntity, NumberEntity):
+class BoxTargetNumber(_LiveMaxTemp, KEntity, NumberEntity):
     _attr_translation_key = "chamber_target"
     _attr_icon = "mdi:thermometer"
     _attr_mode = NumberMode.BOX
@@ -258,6 +278,7 @@ class BoxTargetNumber(KEntity, NumberEntity):
     _attr_device_class = NumberDeviceClass.TEMPERATURE
     _attr_native_min_value = 0.0
     _attr_native_step = 1.0
+    _max_temp_key = "max_box_temp"
 
     def __init__(self, coordinator) -> None:
         super().__init__(coordinator, unique_id="box_target")

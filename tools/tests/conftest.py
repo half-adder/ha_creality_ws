@@ -190,7 +190,14 @@ setattr(helpers_mod, "aiohttp_client", aiohttp_client_mod)
 number_mod = types.ModuleType("homeassistant.components.number")
 
 class NumberEntity:
-    pass
+    # As in HA: the limits read the _attr_ values unless a subclass overrides them.
+    @property
+    def native_min_value(self):
+        return self._attr_native_min_value
+
+    @property
+    def native_max_value(self):
+        return self._attr_native_max_value
 
 number_mod.NumberEntity = NumberEntity
 number_mod.NumberMode = MagicMock()

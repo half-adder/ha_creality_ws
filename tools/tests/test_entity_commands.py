@@ -158,3 +158,20 @@ def test_speed_and_flow_each_read_their_own_field():
     assert PrintTuningPercent(coord).native_value == 150
     assert FlowRatePercent(coord).native_value == 95
     assert FlowRatePercent(coord)._attr_unique_id.endswith("-flow_rate_pct")
+
+
+def test_temperature_limits_follow_the_printer_once_it_reports_them():
+    """Read once in __init__, the limits kept the 300/100/60 defaults all
+    session when the printer was not yet connected at setup."""
+    coord = _coordinator()
+    nozzle, bed, box = NozzleTargetNumber(coord), BedTargetNumber(coord), BoxTargetNumber(coord)
+    assert (nozzle.native_max_value, bed.native_max_value, box.native_max_value) == (300, 100, 60)
+    coord.data.update({"maxNozzleTemp": 350, "maxBedTemp": 120, "maxBoxTemp": 80})
+    assert (nozzle.native_max_value, bed.native_max_value, box.native_max_value) == (350, 120, 80)
+    # And the setters clamp to them, not to the defaults.
+    _run(nozzle.async_set_native_value(340))
+    _run(bed.async_set_native_value(115))
+    assert coord.client.sent == [
+        {"nozzleTempControl": 340},
+        {"bedTempControl": {"num": 0, "val": 115}},
+    ]
