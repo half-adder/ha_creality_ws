@@ -242,7 +242,7 @@ Chip visibility (`:1033-1043`):
 
 Custom chip on/off styling (`:1104-1114`) recognises `switch, light, input_boolean, fan, cover, binary_sensor`, but only the first three toggle on click; a `fan` or `cover` chip can only ever be turned on, and an `automation` is enabled rather than triggered despite the comment at `:755`.
 
-Service calls are not awaited by the click handler and have no error handling in the card; HA's own `callService` raises its toast and rethrows, which surfaces as an unhandled rejection.
+Service calls are not awaited by the click handler. HA's own `callService` raises its toast and rethrows; `_toggleEntity` (light, power, custom toggles) catches that and drops the power chip's optimistic state at once, while `_pressButtonEntity`, `_confirmedAction` and the automation trigger still let it surface as an unhandled rejection. The power chip's 2 s optimistic state schedules an `_update()` when it expires, since nothing else redraws the card if the plug never reports the new state.
 
 ### Layout and sizing
 

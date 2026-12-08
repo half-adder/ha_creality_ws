@@ -1057,19 +1057,36 @@ class KPrinterCard extends HTMLElement {
     if (!this._hass || !eid) return;
     const st = this._hass.states[eid];
     const domain = (eid.split(".")[0] || "").toLowerCase();
-    if (domain === "switch" || domain === "light") {
-      const next = st?.state === "on" ? "off" : "on";
-      // Only apply optimistic UI to the power switch; Light strictly reflects HA state
-      const resolvedPower = this._resolveEntityId(this._cfg.power, ["switch"]);
-      if (resolvedPower && eid === resolvedPower) {
-        const now = Date.now();
-        this._optimisticStates = this._optimisticStates || {};
-        this._optimisticStates[eid] = { state: next, until: now + 2000 };
+    let entry = null;
+    try {
+      if (domain === "switch" || domain === "light") {
+        const next = st?.state === "on" ? "off" : "on";
+        // Only apply optimistic UI to the power switch; Light strictly reflects HA state
+        const resolvedPower = this._resolveEntityId(this._cfg.power, ["switch"]);
+        if (resolvedPower && eid === resolvedPower) {
+          const now = Date.now();
+          this._optimisticStates = this._optimisticStates || {};
+          entry = { state: next, until: now + 2000 };
+          this._optimisticStates[eid] = entry;
+          this._update();
+          // Only a watched state change redraws the card, so a plug that never
+          // reports the new state would show it forever: redraw on expiry.
+          setTimeout(() => {
+            if (this._optimisticStates?.[eid] === entry) this._update();
+          }, 2050);
+        }
+        await this._hass.callService(domain, next === "on" ? "turn_on" : "turn_off", { entity_id: eid });
+      } else {
+        await this._hass.callService("homeassistant", "toggle", { entity_id: eid });
+      }
+    } catch (_err) {
+      // Home Assistant has already shown its own error toast. Uncaught, the
+      // failure was an unhandled rejection and the chip kept a state that
+      // never happened.
+      if (entry && this._optimisticStates?.[eid] === entry) {
+        delete this._optimisticStates[eid];
         this._update();
       }
-      await this._hass.callService(domain, next === "on" ? "turn_on" : "turn_off", { entity_id: eid });
-    } else {
-      await this._hass.callService("homeassistant", "toggle", { entity_id: eid });
     }
   }
 
