@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and versions are numbered major.minor.patch, with a fourth number for a hotfix release (0.9.6.1).
 
 
+## 0.9.11 - Unreleased
+
+### TL;DR
+
+- A Pause or Resume pressed while the printer sits idle after a job no longer fires on the next print.
+- On a base K2, a chamber target set from Home Assistant no longer comes back after the printer changes it.
+- Pressing Reconnect twice no longer leaves a second connection running after the entry unloads.
+- The camera recovers when Home Assistant's go2rtc loses its stream, instead of staying dead until the live view is opened.
+- Phone notifications: a reprint after a restart is announced, "finishing soon" and error alerts are taken away when they should be, and removing the printer takes its live card away.
+- The light, temperature limits and Current Object show what the printer is doing; the cards keep typed commas, a dashboard's default theme, a power chip that never turned on, and the "Material saved" toast.
+
+### Fixes
+
+- **A Pause or Resume pressed on an idle printer fired on the next print**: after a job the printer keeps the file name with state 0, which counted as a job under way, so the press was queued and sent on the next print's first frame. A press is now queued only while a job is actually under way (printing, paused, self-test, or the start state 9), and a queued press survives a processing frame until the job is called over.
+- **Base K2: the chamber target set from Home Assistant came back after the printer changed it**: the K2 reports its chamber target only through Moonraker, and the polled value never reached the state each frame is built from, so the next frame put the commanded value back. The poll now updates that state, and a poll in flight while a target is being set is discarded.
+- **Two overlapping reconnects left a second connection loop that unload could not stop**: start, stop and reconnect are now serialised.
+- **The light showed its old state after a toggle until the printer echoed it**: the light now goes through the same optimistic path as the other setters.
+- **Temperature limits were read once at setup**: the nozzle, bed and chamber maxima now follow what the printer reports, and the setters cap at them.
+- **Current Object kept the last object name after the print**: it now reads not printing when no job is under way.
+- **The camera stayed dead after Home Assistant's go2rtc lost its stream**: a failed snapshot, and stream requests (at most once every 30 s), check that go2rtc still has the stream and add it again, never while the printer's camera does not answer.
+- **Notifications**: a same-file reprint after a restart onto a stopped job is announced, and so is its cancel; removing the entry also dismisses the per-print live card; the finishing-soon reminder is taken away at the end with the live card off, hidden, or after a restart in its window; an alert shown before a restart is taken away when the error clears.
+- **Cards**: the button order field keeps the commas being typed; a theme left in browser storage no longer overrides a dashboard's default theme; the power chip returns to off when the plug never turns on; the CFS "Material saved" toast outlives its dialog.
+
 ## 0.9.10 - Unreleased
 > [List of issues (0.9.10)](https://github.com/3dg1luk43/ha_creality_ws/issues?q=is%3Aissue+milestone%3Av0.9.10)
 
