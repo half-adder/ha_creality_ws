@@ -8,6 +8,7 @@ once the printer was sent it.
 """
 
 import asyncio
+import contextlib
 from types import SimpleNamespace
 
 import pytest
@@ -74,6 +75,7 @@ def _coordinator(fail=False, echo=None):
     )
     coord.merge_telemetry = coord.data.update
     coord.assume_commanded = KCoordinator.assume_commanded.__get__(coord)
+    coord.commanding = lambda _key: contextlib.nullcontext()
     return coord
 
 

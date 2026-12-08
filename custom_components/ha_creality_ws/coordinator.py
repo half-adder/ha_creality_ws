@@ -5,7 +5,8 @@ import asyncio
 import json
 import math
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator  # type: ignore[import]
@@ -215,6 +216,10 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # When a queue started waiting in "processing" for a job the end watch
         # never saw running; see `_keep_queued`.
         self._queued_unseen_since: float | None = None
+        # Per key: sends under way, and the loop time the last one finished.
+        # See `commanding`.
+        self._commands_in_flight: dict[str, int] = {}
+        self._commanded_at: dict[str, float] = {}
         self._last_power_off: bool = False
         # The camera type the camera platform built in auto mode; None when a
         # mode is forced or no camera has been set up yet.
@@ -843,6 +848,27 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 _LOGGER.debug("Queued resume executed")
             except Exception as exc:
                 _LOGGER.warning("Queued resume failed; will retry. Error: %s", exc)
+
+    @contextmanager
+    def commanding(self, key: str) -> Iterator[None]:
+        """Mark a send that sets `key` as under way, for `_fetched_before_command`.
+
+        The Moonraker poll reads a K2 Base's chamber target over HTTP while
+        Home Assistant may be setting it over the WebSocket; an answer fetched
+        before the set landed is the old target.
+        """
+        self._commands_in_flight[key] = self._commands_in_flight.get(key, 0) + 1
+        try:
+            yield
+        finally:
+            self._commands_in_flight[key] -= 1
+            self._commanded_at[key] = self.hass.loop.time()
+
+    def _fetched_before_command(self, key: str, fetched_from: float) -> bool:
+        """Whether a value read since `fetched_from` may predate a set of `key`."""
+        if self._commands_in_flight.get(key):
+            return True
+        return self._commanded_at.get(key, float("-inf")) >= fetched_from
 
     def assume_commanded(
         self, values: dict[str, Any], *, reported_before: Mapping[str, Any]
@@ -3012,6 +3038,7 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
             
         url = f"http://{host}:{MR_PORT}/printer/objects/query?{MR_QUERY_PARAMS}"
+        started = self.hass.loop.time()
         try:
             session = async_get_clientsession(self.hass)
             async with session.get(url, timeout=MR_POLL_TIMEOUT) as resp:
@@ -3021,6 +3048,14 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     fan = status.get("temperature_fan chamber_fan")
                     if fan and "target" in fan:
                         target = fan["target"]
+                        if self._fetched_before_command("targetBoxTemp", started):
+                            # The target before a set from Home Assistant:
+                            # written now it would show the old value until
+                            # the next poll, and mid-send it read as the
+                            # printer refusing the command (assume_commanded).
+                            _LOGGER.debug("Moonraker chamber target predates a set; skipped")
+                            return
+
                         # Into the client's cumulative state as well, as
                         # assume_commanded does (#132): every frame is built
                         # from it, and the WebSocket never re-reports this key

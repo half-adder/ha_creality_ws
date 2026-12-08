@@ -314,7 +314,10 @@ class BoxTargetNumber(_LiveMaxTemp, KEntity, NumberEntity):
             v = min(int(max_v), v)
 
         before = self.coordinator.client.reported("targetBoxTemp")
-        await self._send(boxTempControl=v)
+        # So a K2 Base's Moonraker poll does not write back the target it
+        # fetched before this set landed.
+        with self.coordinator.commanding("targetBoxTemp"):
+            await self._send(boxTempControl=v)
         # Optimistic update, which goes through merge_telemetry: targetBoxTemp
         # is a LATE_DISCOVERY_FIELDS entry, and writing it straight into .data
         # consumes the one-shot that other gates depend on.

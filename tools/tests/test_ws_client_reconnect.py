@@ -844,5 +844,132 @@ def test_a_k2_base_chamber_target_polled_from_moonraker_is_not_reverted(monkeypa
     assert asyncio.run(run()) == 0
 
 
+def _k2_base_rig(monkeypatch):
+    """A real KCoordinator and KClient on a K2 Base, with a Moonraker whose
+    answer is fixed when the request is made and held until `release` is set,
+    and a send that waits for `send_gate`. For the chamber target setter."""
+    from custom_components.ha_creality_ws.coordinator import KCoordinator
+
+    coord_mod = sys.modules[KCoordinator.__module__]
+    rig = types.SimpleNamespace(target=0.0, release=None, send_gate=None, sent=[])
+
+    class _Resp:
+        status = 200
+
+        def __init__(self, target):
+            self._target = target
+
+        async def json(self):
+            if rig.release is not None:
+                await rig.release.wait()
+            return {"result": {"status": {"temperature_fan chamber_fan": {"target": self._target, "temperature": 30.0}}}}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+    monkeypatch.setattr(
+        coord_mod, "async_get_clientsession",
+        lambda _hass: types.SimpleNamespace(get=lambda _url, timeout=None: _Resp(rig.target)),
+    )
+    monkeypatch.setattr(coord_mod, "async_dispatcher_send", lambda *_a, **_k: None)
+
+    async def build():
+        loop = asyncio.get_running_loop()
+        hass = types.SimpleNamespace(
+            loop=loop,
+            states=types.SimpleNamespace(get=lambda _e: None),
+            async_create_task=lambda coro: coro.close(),
+        )
+        coord = KCoordinator(hass, host="192.0.2.7")
+        client = KClient("192.0.2.7", coord._handle_message)
+        coord.client = client
+        monkeypatch.setattr(coord, "_check_notifications", lambda _p: asyncio.sleep(0))
+        monkeypatch.setattr(coord, "power_is_off", lambda: False)
+
+        async def send_set_retry(**params):
+            if rig.send_gate is not None:
+                await rig.send_gate.wait()
+            rig.sent.append(params)
+
+        monkeypatch.setattr(client, "send_set_retry", send_set_retry)
+        rig.coord, rig.client = coord, client
+
+        async def frame(delta):
+            await coord._handle_message(client._absorb(delta))
+
+        rig.frame = frame
+        await frame({"model": "F021", "modelVersion": "printer hw ver:;printer sw ver:F021;", "targetBoxTemp": 0, "boxTemp": 30})
+        assert coord._is_k2_base is True
+        from custom_components.ha_creality_ws.number import BoxTargetNumber
+
+        rig.number = BoxTargetNumber(coord)
+        rig.number._attr_native_min_value, rig.number._attr_native_max_value = 0, 60
+        return rig
+
+    return build
+
+
+def test_a_moonraker_poll_in_flight_when_the_chamber_target_is_set_does_not_revert_it(monkeypatch):
+    """The poll's answer was the target before the set; written after it, the
+    control read the old target until the next poll, 30 s later."""
+    build = _k2_base_rig(monkeypatch)
+
+    async def run():
+        rig = await build()
+        rig.release = asyncio.Event()
+        poll = asyncio.ensure_future(rig.coord._poll_moonraker_extras())
+        await asyncio.sleep(0)  # the request is out, its answer is 0
+        await rig.number.async_set_native_value(50)
+        assert rig.sent == [{"boxTempControl": 50}]
+        rig.release.set()
+        await poll
+        await rig.frame({"boxTemp": 31})
+        return rig.coord.data["targetBoxTemp"], rig.client.reported("targetBoxTemp")
+
+    assert asyncio.run(run()) == (50, 50)
+
+
+def test_a_moonraker_poll_landing_mid_send_does_not_cost_the_commanded_target(monkeypatch):
+    """assume_commanded keeps a value the printer reported during the send,
+    and took the poll's old target for one: set 45, the printer's target goes
+    back to 0, set 50 with a poll answering 0 mid-send, and the control read 0."""
+    build = _k2_base_rig(monkeypatch)
+
+    async def run():
+        rig = await build()
+        await rig.number.async_set_native_value(45)
+        rig.target = 0.0  # the printer's target went back to 0
+        rig.send_gate = asyncio.Event()
+        setting = asyncio.ensure_future(rig.number.async_set_native_value(50))
+        await asyncio.sleep(0)  # the send is under way
+        await rig.coord._poll_moonraker_extras()
+        rig.send_gate.set()
+        await setting
+        await rig.frame({"boxTemp": 31})
+        return rig.coord.data["targetBoxTemp"], rig.client.reported("targetBoxTemp")
+
+    assert asyncio.run(run()) == (50, 50)
+
+
+def test_a_moonraker_poll_after_the_set_still_shows_the_printers_target(monkeypatch):
+    """The guard is only for answers fetched before the set landed: a target
+    the printer changed afterwards still comes through (9803337)."""
+    build = _k2_base_rig(monkeypatch)
+
+    async def run():
+        rig = await build()
+        await rig.number.async_set_native_value(50)
+        await asyncio.sleep(0.01)
+        rig.target = 0.0
+        await rig.coord._poll_moonraker_extras()
+        await rig.frame({"boxTemp": 31})
+        return rig.coord.data["targetBoxTemp"]
+
+    assert asyncio.run(run()) == 0
+
+
 def teardown_module(_module):
     restore_stubs(__name__)
