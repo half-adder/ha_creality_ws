@@ -224,6 +224,84 @@ def test_a_pause_queued_in_a_job_that_then_idles_is_dropped(monkeypatch):
     asyncio.run(run())
 
 
+class _ClockLoop:
+    """A loop whose time() the test sets; enough for the coordinator here."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def time(self):
+        return self.now
+
+
+def test_a_pause_queued_in_self_test_survives_a_processing_frame_and_lands_on_printing(monkeypatch):
+    """The end watch never arms on self-test, so the queue was dropped on the
+    first state-0/7/9 frame between the self-test and printing: the pause
+    pressed while the printer warmed up was lost and the print ran on."""
+    async def run():
+        coord, sent = _coord_with_send(monkeypatch)
+        coord.data = dict(PRINTING, printProgress=0, withSelfTest=1)
+        await coord.request_pause()
+        assert coord.pending_pause() is True
+
+        coord.data = dict(PRINTING, printProgress=0, withSelfTest=100, state=0)
+        await coord._flush_pending()
+        assert coord.pending_pause() is True
+        assert sent == []
+
+        coord.data = dict(PRINTING, printProgress=0, withSelfTest=100)
+        await coord._flush_pending()
+        assert sent == [{"pause": 1}]
+        assert coord.pending_pause() is False
+
+    asyncio.run(run())
+
+
+def test_a_pause_pressed_while_the_k1c_is_starting_a_job_is_queued(monkeypatch):
+    """State 9 is the K1C starting a job (R89; k1c_print_start.jsonl and
+    k1c_cancel_during_self_test.jsonl both show it before state 1). It is never
+    what an idle printer reports, so a press there waits for the print."""
+    async def run():
+        coord, sent = _coord_with_send(monkeypatch)
+        coord.data = dict(PRINTING, printProgress=0, state=9)
+        await coord.request_pause()
+        assert coord.pending_pause() is True
+        assert sent == []
+
+        coord.data = dict(PRINTING, printProgress=0)
+        await coord._flush_pending()
+        assert sent == [{"pause": 1}]
+
+    asyncio.run(run())
+
+
+def test_a_pause_queued_before_a_job_that_then_idles_unseen_is_dropped(monkeypatch):
+    """A queue kept through "processing" for a job the end watch never saw
+    running cannot wait for the watch to call it over: it is dropped once the
+    printer has sat there as long as the watch takes to confirm an end."""
+    async def run():
+        hass = HassStub(loop=_ClockLoop())
+        coord, sent = _coord_with_send(monkeypatch, hass=hass)
+        monkeypatch.setattr(type(coord), "available", property(lambda self: True))
+        coord.data = dict(PRINTING, printProgress=0, withSelfTest=1)
+        await coord.request_pause()
+
+        coord.data = dict(IDLE_AFTER_A_JOB, printFileName="demo.gcode")
+        await coord._flush_pending()
+        hass.loop.now += 5
+        await coord._flush_pending()
+        assert coord.pending_pause() is True
+        hass.loop.now += 60
+        await coord._flush_pending()
+        assert coord.pending_pause() is False
+
+        coord.data = dict(PRINTING, printProgress=1)
+        await coord._flush_pending()
+        assert sent == []
+
+    asyncio.run(run())
+
+
 def test_a_queued_action_is_dropped_when_the_job_ends(monkeypatch):
     """Otherwise it stays armed and pauses the *next* print as it starts."""
     async def run():

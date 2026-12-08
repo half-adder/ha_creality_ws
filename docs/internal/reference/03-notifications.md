@@ -89,7 +89,7 @@ Priority order, first match wins:
 
 | Set | Members | Used for | Where |
 |---|---|---|---|
-| `BUSY_PRINT_STATES` | printing, paused, processing, self-testing | live card `job_active`, prime adopt-clear (pause queueing and the polling throttle use `_job_under_way`: printing, paused, self-testing, or processing inside a job the stop watch has seen running and not called over) | `utils.py:486`, `coordinator.py:1327`, `831` |
+| `BUSY_PRINT_STATES` | printing, paused, processing, self-testing | live card `job_active`, prime adopt-clear (pause queueing and the polling throttle use `_job_under_way`: printing, paused, self-testing, processing from raw state 9, or processing inside a job the stop watch has seen running and not called over; a queue already taken is kept through processing by `_keep_queued`) | `utils.py:486`, `coordinator.py:1327`, `831` |
 | `RUNNING_JOB_STATES` | printing, paused | arming the stop watch | `notification_rules.py:533` |
 | `UNOBSERVABLE_JOB_STATES` | unknown, off | stop watch ignores the frame and clears its timer | `notification_rules.py:538`, `626-632` |
 

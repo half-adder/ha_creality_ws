@@ -257,9 +257,9 @@ Only on a K2 Base. `GET http://<host>:7125/printer/objects/query?objects=tempera
 
 ### 3.6 Pause / resume queue (`coordinator.py:477-567`)
 
-- `request_pause`: already paused -> ignore; printing and not homing (`deviceState != 7`) -> send now, queue on failure; a job under way (`_job_under_way`: printing while homing, self-testing, or `processing` inside a job the stop watch has seen running and not yet called over) -> queue; otherwise ignore with a WARNING. `processing` alone does not queue: the printer idles in it after a job for as long as the file stays selected, and a press there used to fire into the next print.
+- `request_pause`: already paused -> ignore; printing and not homing (`deviceState != 7`) -> send now, queue on failure; a job under way (`_job_under_way`: printing while homing, self-testing, `processing` from raw `state` 9 (the K1C starting a job, R89), or `processing` inside a job the stop watch has seen running and not yet called over) -> queue; otherwise ignore with a WARNING. `processing` from state 0 or 7 alone does not queue: the printer idles in it after a job for as long as the file stays selected, and a press there used to fire into the next print. The start captures show no other pre-print signal before state 9 (`printStartTime` and `printId` change only inside it), and there is no K2 start capture.
 - `request_resume`: paused -> send now, queue on failure; job under way -> queue; otherwise ignore.
-- `_flush_pending` (every frame): drop both queues once no job is under way (`:544-551`), send a queued pause when `printing` (no homing check, unlike `request_pause`), send a queued resume when `paused`.
+- `_flush_pending` (every frame): drop both queues once `_keep_queued` says the job is over: any state outside `BUSY_PRINT_STATES`, `processing` once the stop watch has called the job over, or `processing` for `NOTIFY_END_CONFIRM_SECS` (15 s) in a job the watch never saw running. A queue taken in self-test therefore survives a state-0/7/9 frame before the first printing frame. Then send a queued pause when `printing` and not homing (R28), a queued resume when `paused`.
 - `BUSY_PRINT_STATES = {printing, paused, processing, self-testing}` (`utils.py:486`).
 
 ---

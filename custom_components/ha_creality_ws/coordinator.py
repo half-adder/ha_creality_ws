@@ -75,6 +75,7 @@ from .notification_rules import (
 )
 from .const import (
     DOMAIN,
+    NOTIFY_END_CONFIRM_SECS,
     RUNOUT_FLAG_STALE_SECS,
     STALE_AFTER_SECS,
     POWER_SWITCH_MISSING_GRACE_SECS,
@@ -211,6 +212,9 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._power_switch_entity: str | None = (power_switch or "").strip() or None
         self._pending_pause = False
         self._pending_resume = False
+        # When a queue started waiting in "processing" for a job the end watch
+        # never saw running; see `_keep_queued`.
+        self._queued_unseen_since: float | None = None
         self._last_power_off: bool = False
         # The camera type the camera platform built in auto mode; None when a
         # mode is forced or no camera has been set up yet.
@@ -693,11 +697,40 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         inside a job the end watch has seen running and not yet called over.
         A pause queued on "processing" alone stayed armed through the idle and
         paused the next print on its first frame.
+
+        Raw state 9 counts too: it is the K1C starting a job (R89), before its
+        first printing frame, and never what an idle printer reports. State 0
+        or 7 with a file name could be either, so it does not.
         """
         if state in REARM_JOB_STATES:
             return True
+        if state != "processing":
+            return False
+        if (self.data or {}).get("state") == 9:
+            return True
         watch = self._job_end_watch
-        return state == "processing" and watch.seen_running and not watch.ended
+        return watch.seen_running and not watch.ended
+
+    def _keep_queued(self, state: str) -> bool:
+        """Whether a pause/resume already queued still belongs to this job.
+
+        Wider than `_job_under_way`, which decides whether to queue at all: a
+        job that self-tests and then reports a state-0/7/9 frame before its
+        first printing frame has not been seen running by the end watch, and
+        dropping the queue there lost a pause pressed during the warm-up. So
+        "processing" keeps it until the watch calls the job over, or, for a
+        job the watch never saw running, until the printer has sat there as
+        long as the watch takes to confirm an end.
+        """
+        if self._job_under_way(state):
+            self._queued_unseen_since = None
+            return True
+        if state != "processing" or self._job_end_watch.ended:
+            return False
+        now = self.hass.loop.time()
+        if self._queued_unseen_since is None:
+            self._queued_unseen_since = now
+        return now - self._queued_unseen_since < NOTIFY_END_CONFIRM_SECS
 
     def _recompute_paused_from_telemetry(self) -> None:
         """Update paused state from telemetry data."""
@@ -776,13 +809,16 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         # A queued action outlives the job it was meant for otherwise, and would
         # fire as soon as the next print started.
-        if (self._pending_pause or self._pending_resume) and not self._job_under_way(state):
+        if not (self._pending_pause or self._pending_resume):
+            self._queued_unseen_since = None
+        elif not self._keep_queued(state):
             _LOGGER.debug(
                 "Dropping queued pause/resume: the printer is %s and the job is over",
                 state,
             )
             self._pending_pause = False
             self._pending_resume = False
+            self._queued_unseen_since = None
             return
 
         # Not while homing, for the same reason request_pause queues then: the
