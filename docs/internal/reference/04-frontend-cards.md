@@ -199,12 +199,9 @@ Theme values are interpolated verbatim into the `<style>` block (`:513-538`) and
 
 Not shape migration (no key was ever renamed). Normalises colours the old editor saved through `hexToRgba(hex, 0.9)`: every parseable colour is re-formatted, and fields without an opacity control are forced to alpha 1. `var(...)`, named colours and `hsl()` pass through untouched. `parseColor` (`:138-170`) accepts `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`; `formatColor` (`:179-187`) writes hex when opaque and `rgba(r, g, b, a)` otherwise.
 
-### Theme persistence in localStorage (`:120-255`, `:443-456`)
+### Theme persistence in localStorage (removed, `fix/cards`)
 
-- Key `k-printer-card-themes`, a map of `cardId -> theme`.
-- `cardId = btoa(name + "-" + status)`, non-alphanumerics stripped, first 16 chars (`generateCardId` -> `cardIdForKey(cardKey(cfg))`). Since R7 a key `btoa` rejects (anything above U+00FF) is encoded as UTF-8 bytes first; a Latin-1 key keeps its old id, so a theme stored under it is still found.
-- `setConfig` with a `theme` saves it; without a `theme` it loads the stored one. The editor also saves on every emit (`:2043`) and deletes on reset (`:2018-2024`).
-- Every config written by the editor contains a full `theme`, so the stored copy only matters for hand-written YAML without one.
+The card no longer stores or reads a theme in localStorage; the theme comes from the dashboard config alone, and a config without `theme` renders the defaults. Before: key `k-printer-card-themes`, a map of `cardId -> theme`; `setConfig` with a `theme` saved it, without one loaded it, and the editor saved on every emit and deleted on reset. Since R44 an all-defaults theme is written with no `theme` key, so the stored copy (an old custom theme, or one from before a reset in another browser) overrode a default-theme dashboard. Entries already stored stay in browsers and are never read. `cardId = btoa(name + "-" + status)` (`cardIdForKey(cardKey(cfg))`) is still computed as `_cardId`.
 
 Fixed (R7): `btoa` threw `InvalidCharacterError` for any character above U+00FF, so a card named "Tiskárna č.1" was an error card in a real browser and the editor silently dropped the edit (the throw landed in its debounce). The harness `btoa` now throws like a browser's; it encoded anything before, which hid this. Still true: 16 base64 chars cover only the first 12 bytes of the key, so two names that share them share a stored theme. The size memory (below) uses the full key.
 
@@ -212,7 +209,7 @@ Fixed (R7): `btoa` threw `InvalidCharacterError` for any character above U+00FF,
 
 | Trigger | What runs |
 |---|---|
-| `setConfig(config)` | merge, migrate, localStorage, `attachShadow` once, one `_render()` (the second via `_applyTheme` was removed in R6), resets `_seenStates` so the next hass updates. |
+| `setConfig(config)` | merge, migrate, `attachShadow` once, one `_render()` (the second via `_applyTheme` was removed in R6), resets `_seenStates` so the next hass updates. |
 | `set hass(hass)` | `_requestI18n` (once per instance), then `_update()` only if `_relevantChange(hass)`: a different state object for any watched entity (every entity id in the config plus its `switch.`/`light.` twin that `_resolveEntityId` may substitute), a different language, or the formatter appearing. No render, no timer (R6). |
 | i18n loaded | `_update()` |
 | `connectedCallback` (`:775-783`) | re-attaches the telemetry ResizeObserver if already rendered. |
@@ -307,9 +304,9 @@ The translation keys are cross-checked against the Python entity classes by `tes
 
 ### `config-changed`
 
-Debounced 120 ms (`_dispatchConfigChange`, `:2031-2037`); `_emitConfig` (`:2039-2049`) saves the theme to localStorage and dispatches `{config: this._cfg}`, `bubbles` + `composed`. A pending emit is flushed in `disconnectedCallback` (`:1636-1644`). The emitted config is the full merged object (every stub key, full theme), not a diff against defaults.
+Debounced 120 ms (`_dispatchConfigChange`, `:2031-2037`); `_emitConfig` (`:2039-2049`) dispatches `{config: this._cfg}`, `bubbles` + `composed`. A pending emit is flushed in `disconnectedCallback` (`:1636-1644`). The emitted config is the full merged object (every stub key, full theme), not a diff against defaults.
 
-Reset (`_resetTheme`, `:2010-2029`) restores the stub theme and the `LAYOUT_RESET_KEYS` (`:1407-1411`) and deletes the localStorage copy.
+Reset (`_resetTheme`, `:2010-2029`) restores the stub theme and the `LAYOUT_RESET_KEYS` (`:1407-1411`).
 
 ---
 

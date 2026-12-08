@@ -141,9 +141,6 @@ const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
 const mdi = (name) => `mdi:${name}`;
 const normStr = (x) => String(x ?? "").toLowerCase();
 
-// Theme persistence utilities
-const THEME_STORAGE_KEY = "k-printer-card-themes";
-
 // Colour conversion utilities.
 //
 // Theme values live in the card config as CSS colour strings so an existing
@@ -237,45 +234,6 @@ function splitUnit(text, stateObj) {
   return { value: s, unit: "" };
 }
 
-/**
- * Save theme configuration to localStorage for persistence across card updates
- * @param {string} cardId - Unique identifier for the card
- * @param {Object} theme - Theme configuration object
- */
-function saveThemeToStorage(cardId, theme) {
-  try {
-    const themes = JSON.parse(localStorage.getItem(THEME_STORAGE_KEY) || "{}");
-    themes[cardId] = theme;
-    localStorage.setItem(THEME_STORAGE_KEY, JSON.stringify(themes));
-  } catch (e) {
-    console.warn("Failed to save theme to localStorage:", e);
-  }
-}
-
-/**
- * Load theme configuration from localStorage
- * @param {string} cardId - Unique identifier for the card
- * @returns {Object|null} Theme configuration or null if not found
- */
-function loadThemeFromStorage(cardId) {
-  try {
-    const themes = JSON.parse(localStorage.getItem(THEME_STORAGE_KEY) || "{}");
-    return themes[cardId] || null;
-  } catch (e) {
-    console.warn("Failed to load theme from localStorage:", e);
-    return null;
-  }
-}
-
-/**
- * Generate a unique card ID based on configuration
- * @param {Object} config - Card configuration
- * @returns {string} Unique card identifier
- */
-function generateCardId(config) {
-  return cardIdForKey(cardKey(config));
-}
-
 /** The full identity a card's id is derived from: its name and status entity. */
 function cardKey(config) {
   return `${config.name || "printer"}-${config.status || "unknown"}`;
@@ -286,8 +244,8 @@ function cardIdForKey(key) {
   // named "Tiskárna č.1" (or with an en dash, CJK or an emoji in its name)
   // threw out of setConfig and became an error card, and in the editor the
   // throw landed inside the debounce, so the edit was silently never saved.
-  // Latin-1 names keep the id they always had, so a theme stored under it is
-  // still found; anything else is encoded as UTF-8 bytes first.
+  // Latin-1 names keep the id they always had; anything else is encoded as
+  // UTF-8 bytes first.
   let encoded;
   try {
     encoded = btoa(key);
@@ -547,28 +505,18 @@ class KPrinterCard extends HTMLElement {
     // Init optimistic state overrides map
     if (!this._optimisticStates) this._optimisticStates = {};
 
-    // Generate card ID for theme persistence
+    // The card's identity: the size memory is keyed by it.
     this._sizeKey = cardKey(this._cfg);
     this._cardId = cardIdForKey(this._sizeKey);
     // A rebuilt element starts from the size its predecessor measured.
     this._cardSize = _measuredCardSize.get(this._sizeKey);
     // A new config can name new entities: the next hass must update.
     this._seenStates = null;
-
-    // Load saved theme if no theme is provided in config
-    if (!config?.theme) {
-      const savedTheme = loadThemeFromStorage(this._cardId);
-      if (savedTheme) {
-        // Migrated too: a theme saved by the old editor is just as stale here
-        // as one that came from YAML.
-        this._cfg.theme = { ...defaultConfig.theme, ...KPrinterCard._migrateTheme(savedTheme) };
-      }
-    } else {
-      // Deep merge theme configuration
-      this._cfg.theme = { ...defaultConfig.theme, ...migrated.theme };
-      // Save theme to storage
-      saveThemeToStorage(this._cardId, this._cfg.theme);
-    }
+    // The theme comes from the dashboard alone. A copy used to be kept in this
+    // browser's localStorage and loaded whenever the config had no theme; since
+    // R44 "no theme" means every colour is at its default, so that copy (an old
+    // custom theme, or one from before a reset elsewhere) overrode the
+    // dashboard. Entries already stored are left alone and never read.
 
     if (!this._root) {
       this._root = this.attachShadow({ mode: "open" });
@@ -2218,17 +2166,6 @@ class KPrinterCardEditor extends HTMLElement {
     const cfg = { ...this._cfg, theme: { ...defaults.theme } };
     for (const key of LAYOUT_RESET_KEYS) cfg[key] = defaults[key];
 
-    // Clear the localStorage copy too: setConfig falls back to it for a config
-    // that carries no theme of its own, so leaving it behind would resurrect
-    // the old colours on the next load.
-    try {
-      const themes = JSON.parse(localStorage.getItem(THEME_STORAGE_KEY) || "{}");
-      delete themes[generateCardId(cfg)];
-      localStorage.setItem(THEME_STORAGE_KEY, JSON.stringify(themes));
-    } catch (err) {
-      console.warn("Failed to clear theme from localStorage:", err);
-    }
-
     this._cfg = cfg;
     this._refresh();
     this._dispatchConfigChange();
@@ -2243,10 +2180,6 @@ class KPrinterCardEditor extends HTMLElement {
   }
 
   _emitConfig() {
-    // The theme is persisted here rather than at each change: an opacity slider
-    // emits on every pointer move, and each one would otherwise be a
-    // localStorage write. The card saves the same thing again from setConfig.
-    saveThemeToStorage(generateCardId(this._cfg), this._cfg.theme);
     this.dispatchEvent(new CustomEvent("config-changed", {
       detail: { config: withoutDefaults(this._cfg, KPrinterCard.defaultConfig()) },
       bubbles: true,
