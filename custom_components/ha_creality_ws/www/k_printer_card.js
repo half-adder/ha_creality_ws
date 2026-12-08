@@ -1761,13 +1761,26 @@ function entitiesData(cfg) {
   return data;
 }
 
-function layoutData(cfg) {
+/** The button order field's text as the list the card stores. */
+function parseButtonOrder(text) {
+  return text.split(",").map((s) => s.trim()).filter(Boolean);
+}
+
+/**
+ * @param {!Object} cfg
+ * @param {?string} typed - the button order text last typed into the field
+ */
+function layoutData(cfg, typed = null) {
   const data = {};
   for (const item of layoutSchema()) data[item.name] = cfg[item.name];
-  // The card stores an ordered list; the text field edits it as prose.
-  data.button_order = Array.isArray(cfg.button_order)
-    ? cfg.button_order.join(", ")
-    : cfg.button_order;
+  // The card stores an ordered list; the text field edits it as prose. While
+  // the list is still what the user typed, show their text: refilling the
+  // field from the list on Lovelace's echo deleted a comma just typed.
+  const same = typeof typed === "string" && Array.isArray(cfg.button_order)
+    && JSON.stringify(parseButtonOrder(typed)) === JSON.stringify(cfg.button_order);
+  data.button_order = same
+    ? typed
+    : Array.isArray(cfg.button_order) ? cfg.button_order.join(", ") : cfg.button_order;
   return data;
 }
 
@@ -2044,7 +2057,7 @@ class KPrinterCardEditor extends HTMLElement {
 
     this._applyForm("device-form", deviceSchema(), { device: this._cfg.device || "" });
     this._applyForm("entities-form", entitiesSchema(), entitiesData(this._cfg));
-    this._applyForm("layout-form", layoutSchema((key) => this._t(key)), layoutData(this._cfg));
+    this._applyForm("layout-form", layoutSchema((key) => this._t(key)), layoutData(this._cfg, this._buttonOrderText));
 
     THEME_COLOR_GROUPS.forEach((group, index) => {
       this._root.getElementById(`group-color-${index}`).textContent = this._t(group.title);
@@ -2088,7 +2101,8 @@ class KPrinterCardEditor extends HTMLElement {
   _onLayoutChanged(value) {
     const next = { ...value };
     if (typeof next.button_order === "string") {
-      next.button_order = next.button_order.split(",").map((s) => s.trim()).filter(Boolean);
+      this._buttonOrderText = next.button_order;
+      next.button_order = parseButtonOrder(next.button_order);
     }
     this._cfg = { ...this._cfg, ...next };
     this._dispatchConfigChange();

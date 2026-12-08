@@ -450,6 +450,50 @@ test("switching tabs does not lose the other tab's forms", () => {
   assert.equal(editor._formEls["entities-form"], before);
 });
 
+/**
+ * Type `text` into the button order field and let Lovelace echo it back.
+ * Returns what the field then shows: ha-form never writes a value-changed
+ * back into its own `data`, so the typed text stands until the editor
+ * assigns new data.
+ */
+async function typeButtonOrder(editor, text) {
+  const form = editor._formEls["layout-form"];
+  const seen = [];
+  editor.dispatchEvent = (ev) => { seen.push(ev.detail.config); return true; };
+  const before = form.data;
+  const typed = { ...before, button_order: text };
+  changeForm(form, typed);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(seen.length, 1, "no config-changed after the debounce");
+  editor.setConfig(seen[0]);
+  const shown = form.data === before ? typed : form.data;
+  return { form, shown: shown.button_order, emitted: seen[0] };
+}
+
+test("the button order field keeps a trailing comma through the echo", async () => {
+  // The text was parsed to a list and the field refilled from that list, so
+  // Lovelace's echo turned "pause," back into "pause" under the user's cursor.
+  const editor = editorWith();
+  const { shown } = await typeButtonOrder(editor, "pause,");
+  assert.equal(shown, "pause,");
+});
+
+test("a button order typed across an echo is still a list of buttons", async () => {
+  // With the comma eaten, "stop, pause" arrived as "stop pause": one unknown
+  // button, so the whole order was silently dropped.
+  const editor = editorWith();
+  const { shown } = await typeButtonOrder(editor, "stop,");
+  const { emitted } = await typeButtonOrder(editor, shown + " pause");
+  assert.deepEqual(Array.from(emitted.button_order), ["stop", "pause"]);
+});
+
+test("a button order changed elsewhere replaces the typed text", async () => {
+  const editor = editorWith();
+  const { form } = await typeButtonOrder(editor, "pause,");
+  editor.setConfig({ button_order: ["light", "power"] });
+  assert.equal(form.data.button_order, "light, power");
+});
+
 // --------------------------------------------------------------------------- //
 
 const run = async () => {

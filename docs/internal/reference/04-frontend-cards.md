@@ -168,7 +168,7 @@ The bundled English dicts are a second copy of `i18n/en.json`. Drift is guarded 
 | `custom_btn` | any entity id | `""` | See actions below. |
 | `custom_btn_icon` | icon | `""` (renders `mdi:gesture-tap`) | |
 | `custom_btn_hidden` | bool | `false` | |
-| `button_order` | string[] | `pause, resume, stop, light, power, custom` | Deduplicated, unknown keys dropped, missing standard keys (not `custom`) appended (`:1132-1140`). Editor edits it as comma text (`:1570-1577`, `:1896-1903`). |
+| `button_order` | string[] | `pause, resume, stop, light, power, custom` | Deduplicated, unknown keys dropped, missing standard keys (not `custom`) appended (`:1132-1140`). Editor edits it as comma text (`:1570-1577`, `:1896-1903`), and keeps showing the text last typed while it still parses to the stored list, so Lovelace's echo does not eat a trailing comma. |
 | `pause_btn_icon` .. `power_btn_icon` | icon | `""` | Fallbacks `mdi:pause`, `mdi:play`, `mdi:stop`, `mdi:lightbulb`, `mdi:power`. |
 | `hide_box_temp` | bool | `false` | |
 | `theme` | object | below | Deep-merged with the stub theme in `setConfig` (`:453`) and again in every `_render` (`:506-507`). |
