@@ -168,7 +168,7 @@ The bundled English dicts are a second copy of `i18n/en.json`. Drift is guarded 
 | `custom_btn` | any entity id | `""` | See actions below. |
 | `custom_btn_icon` | icon | `""` (renders `mdi:gesture-tap`) | |
 | `custom_btn_hidden` | bool | `false` | |
-| `button_order` | string[] | `pause, resume, stop, light, power, custom` | Deduplicated, unknown keys dropped, missing standard keys (not `custom`) appended (`:1132-1140`). Editor edits it as comma text (`:1570-1577`, `:1896-1903`). |
+| `button_order` | string[] | `pause, resume, stop, light, power, custom` | Deduplicated, unknown keys dropped, missing standard keys (not `custom`) appended (`:1132-1140`). Editor edits it as comma text (`:1570-1577`, `:1896-1903`), and keeps showing the text last typed while it still parses to the stored list, so Lovelace's echo does not eat a trailing comma. |
 | `pause_btn_icon` .. `power_btn_icon` | icon | `""` | Fallbacks `mdi:pause`, `mdi:play`, `mdi:stop`, `mdi:lightbulb`, `mdi:power`. |
 | `hide_box_temp` | bool | `false` | |
 | `theme` | object | below | Deep-merged with the stub theme in `setConfig` (`:453`) and again in every `_render` (`:506-507`). |
@@ -199,12 +199,9 @@ Theme values are interpolated verbatim into the `<style>` block (`:513-538`) and
 
 Not shape migration (no key was ever renamed). Normalises colours the old editor saved through `hexToRgba(hex, 0.9)`: every parseable colour is re-formatted, and fields without an opacity control are forced to alpha 1. `var(...)`, named colours and `hsl()` pass through untouched. `parseColor` (`:138-170`) accepts `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`; `formatColor` (`:179-187`) writes hex when opaque and `rgba(r, g, b, a)` otherwise.
 
-### Theme persistence in localStorage (`:120-255`, `:443-456`)
+### Theme persistence in localStorage (removed, `fix/cards`)
 
-- Key `k-printer-card-themes`, a map of `cardId -> theme`.
-- `cardId = btoa(name + "-" + status)`, non-alphanumerics stripped, first 16 chars (`generateCardId` -> `cardIdForKey(cardKey(cfg))`). Since R7 a key `btoa` rejects (anything above U+00FF) is encoded as UTF-8 bytes first; a Latin-1 key keeps its old id, so a theme stored under it is still found.
-- `setConfig` with a `theme` saves it; without a `theme` it loads the stored one. The editor also saves on every emit (`:2043`) and deletes on reset (`:2018-2024`).
-- Every config written by the editor contains a full `theme`, so the stored copy only matters for hand-written YAML without one.
+The card no longer stores or reads a theme in localStorage; the theme comes from the dashboard config alone, and a config without `theme` renders the defaults. Before: key `k-printer-card-themes`, a map of `cardId -> theme`; `setConfig` with a `theme` saved it, without one loaded it, and the editor saved on every emit and deleted on reset. Since R44 an all-defaults theme is written with no `theme` key, so the stored copy (an old custom theme, or one from before a reset in another browser) overrode a default-theme dashboard. Entries already stored stay in browsers and are never read. `cardId = btoa(name + "-" + status)` (`cardIdForKey(cardKey(cfg))`) is still computed as `_cardId`.
 
 Fixed (R7): `btoa` threw `InvalidCharacterError` for any character above U+00FF, so a card named "Tiskárna č.1" was an error card in a real browser and the editor silently dropped the edit (the throw landed in its debounce). The harness `btoa` now throws like a browser's; it encoded anything before, which hid this. Still true: 16 base64 chars cover only the first 12 bytes of the key, so two names that share them share a stored theme. The size memory (below) uses the full key.
 
@@ -212,7 +209,7 @@ Fixed (R7): `btoa` threw `InvalidCharacterError` for any character above U+00FF,
 
 | Trigger | What runs |
 |---|---|
-| `setConfig(config)` | merge, migrate, localStorage, `attachShadow` once, one `_render()` (the second via `_applyTheme` was removed in R6), resets `_seenStates` so the next hass updates. |
+| `setConfig(config)` | merge, migrate, `attachShadow` once, one `_render()` (the second via `_applyTheme` was removed in R6), resets `_seenStates` so the next hass updates. |
 | `set hass(hass)` | `_requestI18n` (once per instance), then `_update()` only if `_relevantChange(hass)`: a different state object for any watched entity (every entity id in the config plus its `switch.`/`light.` twin that `_resolveEntityId` may substitute), a different language, or the formatter appearing. No render, no timer (R6). |
 | i18n loaded | `_update()` |
 | `connectedCallback` (`:775-783`) | re-attaches the telemetry ResizeObserver if already rendered. |
@@ -245,7 +242,7 @@ Chip visibility (`:1033-1043`):
 
 Custom chip on/off styling (`:1104-1114`) recognises `switch, light, input_boolean, fan, cover, binary_sensor`, but only the first three toggle on click; a `fan` or `cover` chip can only ever be turned on, and an `automation` is enabled rather than triggered despite the comment at `:755`.
 
-Service calls are not awaited by the click handler and have no error handling in the card; HA's own `callService` raises its toast and rethrows, which surfaces as an unhandled rejection.
+Service calls are not awaited by the click handler. HA's own `callService` raises its toast and rethrows; `_toggleEntity` (light, power, custom toggles) catches that and drops the power chip's optimistic state at once, while `_pressButtonEntity`, `_confirmedAction` and the automation trigger still let it surface as an unhandled rejection. The power chip's 2 s optimistic state schedules an `_update()` when it expires, since nothing else redraws the card if the plug never reports the new state.
 
 ### Layout and sizing
 
@@ -307,9 +304,9 @@ The translation keys are cross-checked against the Python entity classes by `tes
 
 ### `config-changed`
 
-Debounced 120 ms (`_dispatchConfigChange`, `:2031-2037`); `_emitConfig` (`:2039-2049`) saves the theme to localStorage and dispatches `{config: this._cfg}`, `bubbles` + `composed`. A pending emit is flushed in `disconnectedCallback` (`:1636-1644`). The emitted config is the full merged object (every stub key, full theme), not a diff against defaults.
+Debounced 120 ms (`_dispatchConfigChange`, `:2031-2037`); `_emitConfig` (`:2039-2049`) dispatches `{config: this._cfg}`, `bubbles` + `composed`. A pending emit is flushed in `disconnectedCallback` (`:1636-1644`). The emitted config is the full merged object (every stub key, full theme), not a diff against defaults.
 
-Reset (`_resetTheme`, `:2010-2029`) restores the stub theme and the `LAYOUT_RESET_KEYS` (`:1407-1411`) and deletes the localStorage copy.
+Reset (`_resetTheme`, `:2010-2029`) restores the stub theme and the `LAYOUT_RESET_KEYS` (`:1407-1411`).
 
 ---
 
@@ -377,7 +374,7 @@ Clicking a spool, bay or external row opens more-info for its entity (`:2436-244
 5. **Presets** (`_renderPresets`, `:2244-2329`; `ColourPresetsManager`, `:118-183`): 12 Creality standard colours plus user presets in localStorage `k-cfs-colour-presets`, one shared store per page (`sharedPresets`, `:194-198`), created lazily. Custom presets are deleted by right-click (`contextmenu`) only. `rename()` (`:156-163`) has no caller outside tests.
 6. **Save** (`_saveMaterial`, `:2335-2402`): validates type, temperature order and 6-digit hex; calls `ha_creality_ws.set_cfs_material` with `device_id, box_id, slot_id, type` and the optional `name, vendor, color, min_temp, max_temp, pressure, rfid`; then `ha_creality_ws.request_cfs_info`. Errors become toasts.
 
-Toasts (`_showToast`, `:1978-1995`): one at a time, 4 s, `position: absolute` at the bottom of the card host, `z-index: 110` (above the overlay, guarded by `test_a_toast_is_stacked_above_the_edit_overlay`), `role="status"` and `aria-live="polite"` (R42).
+Toasts (`_showToast`, `:1978-1995`): one at a time, 4 s, `position: absolute` at the bottom of the card host, `z-index: 110` (above the overlay, guarded by `test_a_toast_is_stacked_above_the_edit_overlay`), `role="status"` and `aria-live="polite"` (R42). A toast raised while the edit dialog is open goes inside the dialog; closing the dialog moves it onto the card, so "Material saved" (raised just before a save closes the dialog) stays visible.
 
 ### Layout and sizing
 

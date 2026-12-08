@@ -141,9 +141,6 @@ const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
 const mdi = (name) => `mdi:${name}`;
 const normStr = (x) => String(x ?? "").toLowerCase();
 
-// Theme persistence utilities
-const THEME_STORAGE_KEY = "k-printer-card-themes";
-
 // Colour conversion utilities.
 //
 // Theme values live in the card config as CSS colour strings so an existing
@@ -237,45 +234,6 @@ function splitUnit(text, stateObj) {
   return { value: s, unit: "" };
 }
 
-/**
- * Save theme configuration to localStorage for persistence across card updates
- * @param {string} cardId - Unique identifier for the card
- * @param {Object} theme - Theme configuration object
- */
-function saveThemeToStorage(cardId, theme) {
-  try {
-    const themes = JSON.parse(localStorage.getItem(THEME_STORAGE_KEY) || "{}");
-    themes[cardId] = theme;
-    localStorage.setItem(THEME_STORAGE_KEY, JSON.stringify(themes));
-  } catch (e) {
-    console.warn("Failed to save theme to localStorage:", e);
-  }
-}
-
-/**
- * Load theme configuration from localStorage
- * @param {string} cardId - Unique identifier for the card
- * @returns {Object|null} Theme configuration or null if not found
- */
-function loadThemeFromStorage(cardId) {
-  try {
-    const themes = JSON.parse(localStorage.getItem(THEME_STORAGE_KEY) || "{}");
-    return themes[cardId] || null;
-  } catch (e) {
-    console.warn("Failed to load theme from localStorage:", e);
-    return null;
-  }
-}
-
-/**
- * Generate a unique card ID based on configuration
- * @param {Object} config - Card configuration
- * @returns {string} Unique card identifier
- */
-function generateCardId(config) {
-  return cardIdForKey(cardKey(config));
-}
-
 /** The full identity a card's id is derived from: its name and status entity. */
 function cardKey(config) {
   return `${config.name || "printer"}-${config.status || "unknown"}`;
@@ -286,8 +244,8 @@ function cardIdForKey(key) {
   // named "Tiskárna č.1" (or with an en dash, CJK or an emoji in its name)
   // threw out of setConfig and became an error card, and in the editor the
   // throw landed inside the debounce, so the edit was silently never saved.
-  // Latin-1 names keep the id they always had, so a theme stored under it is
-  // still found; anything else is encoded as UTF-8 bytes first.
+  // Latin-1 names keep the id they always had; anything else is encoded as
+  // UTF-8 bytes first.
   let encoded;
   try {
     encoded = btoa(key);
@@ -547,28 +505,18 @@ class KPrinterCard extends HTMLElement {
     // Init optimistic state overrides map
     if (!this._optimisticStates) this._optimisticStates = {};
 
-    // Generate card ID for theme persistence
+    // The card's identity: the size memory is keyed by it.
     this._sizeKey = cardKey(this._cfg);
     this._cardId = cardIdForKey(this._sizeKey);
     // A rebuilt element starts from the size its predecessor measured.
     this._cardSize = _measuredCardSize.get(this._sizeKey);
     // A new config can name new entities: the next hass must update.
     this._seenStates = null;
-
-    // Load saved theme if no theme is provided in config
-    if (!config?.theme) {
-      const savedTheme = loadThemeFromStorage(this._cardId);
-      if (savedTheme) {
-        // Migrated too: a theme saved by the old editor is just as stale here
-        // as one that came from YAML.
-        this._cfg.theme = { ...defaultConfig.theme, ...KPrinterCard._migrateTheme(savedTheme) };
-      }
-    } else {
-      // Deep merge theme configuration
-      this._cfg.theme = { ...defaultConfig.theme, ...migrated.theme };
-      // Save theme to storage
-      saveThemeToStorage(this._cardId, this._cfg.theme);
-    }
+    // The theme comes from the dashboard alone. A copy used to be kept in this
+    // browser's localStorage and loaded whenever the config had no theme; since
+    // R44 "no theme" means every colour is at its default, so that copy (an old
+    // custom theme, or one from before a reset elsewhere) overrode the
+    // dashboard. Entries already stored are left alone and never read.
 
     if (!this._root) {
       this._root = this.attachShadow({ mode: "open" });
@@ -1109,19 +1057,36 @@ class KPrinterCard extends HTMLElement {
     if (!this._hass || !eid) return;
     const st = this._hass.states[eid];
     const domain = (eid.split(".")[0] || "").toLowerCase();
-    if (domain === "switch" || domain === "light") {
-      const next = st?.state === "on" ? "off" : "on";
-      // Only apply optimistic UI to the power switch; Light strictly reflects HA state
-      const resolvedPower = this._resolveEntityId(this._cfg.power, ["switch"]);
-      if (resolvedPower && eid === resolvedPower) {
-        const now = Date.now();
-        this._optimisticStates = this._optimisticStates || {};
-        this._optimisticStates[eid] = { state: next, until: now + 2000 };
+    let entry = null;
+    try {
+      if (domain === "switch" || domain === "light") {
+        const next = st?.state === "on" ? "off" : "on";
+        // Only apply optimistic UI to the power switch; Light strictly reflects HA state
+        const resolvedPower = this._resolveEntityId(this._cfg.power, ["switch"]);
+        if (resolvedPower && eid === resolvedPower) {
+          const now = Date.now();
+          this._optimisticStates = this._optimisticStates || {};
+          entry = { state: next, until: now + 2000 };
+          this._optimisticStates[eid] = entry;
+          this._update();
+          // Only a watched state change redraws the card, so a plug that never
+          // reports the new state would show it forever: redraw on expiry.
+          setTimeout(() => {
+            if (this._optimisticStates?.[eid] === entry) this._update();
+          }, 2050);
+        }
+        await this._hass.callService(domain, next === "on" ? "turn_on" : "turn_off", { entity_id: eid });
+      } else {
+        await this._hass.callService("homeassistant", "toggle", { entity_id: eid });
+      }
+    } catch (_err) {
+      // Home Assistant has already shown its own error toast. Uncaught, the
+      // failure was an unhandled rejection and the chip kept a state that
+      // never happened.
+      if (entry && this._optimisticStates?.[eid] === entry) {
+        delete this._optimisticStates[eid];
         this._update();
       }
-      await this._hass.callService(domain, next === "on" ? "turn_on" : "turn_off", { entity_id: eid });
-    } else {
-      await this._hass.callService("homeassistant", "toggle", { entity_id: eid });
     }
   }
 
@@ -1761,13 +1726,26 @@ function entitiesData(cfg) {
   return data;
 }
 
-function layoutData(cfg) {
+/** The button order field's text as the list the card stores. */
+function parseButtonOrder(text) {
+  return text.split(",").map((s) => s.trim()).filter(Boolean);
+}
+
+/**
+ * @param {!Object} cfg
+ * @param {?string} typed - the button order text last typed into the field
+ */
+function layoutData(cfg, typed = null) {
   const data = {};
   for (const item of layoutSchema()) data[item.name] = cfg[item.name];
-  // The card stores an ordered list; the text field edits it as prose.
-  data.button_order = Array.isArray(cfg.button_order)
-    ? cfg.button_order.join(", ")
-    : cfg.button_order;
+  // The card stores an ordered list; the text field edits it as prose. While
+  // the list is still what the user typed, show their text: refilling the
+  // field from the list on Lovelace's echo deleted a comma just typed.
+  const same = typeof typed === "string" && Array.isArray(cfg.button_order)
+    && JSON.stringify(parseButtonOrder(typed)) === JSON.stringify(cfg.button_order);
+  data.button_order = same
+    ? typed
+    : Array.isArray(cfg.button_order) ? cfg.button_order.join(", ") : cfg.button_order;
   return data;
 }
 
@@ -2044,7 +2022,7 @@ class KPrinterCardEditor extends HTMLElement {
 
     this._applyForm("device-form", deviceSchema(), { device: this._cfg.device || "" });
     this._applyForm("entities-form", entitiesSchema(), entitiesData(this._cfg));
-    this._applyForm("layout-form", layoutSchema((key) => this._t(key)), layoutData(this._cfg));
+    this._applyForm("layout-form", layoutSchema((key) => this._t(key)), layoutData(this._cfg, this._buttonOrderText));
 
     THEME_COLOR_GROUPS.forEach((group, index) => {
       this._root.getElementById(`group-color-${index}`).textContent = this._t(group.title);
@@ -2088,7 +2066,8 @@ class KPrinterCardEditor extends HTMLElement {
   _onLayoutChanged(value) {
     const next = { ...value };
     if (typeof next.button_order === "string") {
-      next.button_order = next.button_order.split(",").map((s) => s.trim()).filter(Boolean);
+      this._buttonOrderText = next.button_order;
+      next.button_order = parseButtonOrder(next.button_order);
     }
     this._cfg = { ...this._cfg, ...next };
     this._dispatchConfigChange();
@@ -2204,17 +2183,6 @@ class KPrinterCardEditor extends HTMLElement {
     const cfg = { ...this._cfg, theme: { ...defaults.theme } };
     for (const key of LAYOUT_RESET_KEYS) cfg[key] = defaults[key];
 
-    // Clear the localStorage copy too: setConfig falls back to it for a config
-    // that carries no theme of its own, so leaving it behind would resurrect
-    // the old colours on the next load.
-    try {
-      const themes = JSON.parse(localStorage.getItem(THEME_STORAGE_KEY) || "{}");
-      delete themes[generateCardId(cfg)];
-      localStorage.setItem(THEME_STORAGE_KEY, JSON.stringify(themes));
-    } catch (err) {
-      console.warn("Failed to clear theme from localStorage:", err);
-    }
-
     this._cfg = cfg;
     this._refresh();
     this._dispatchConfigChange();
@@ -2229,10 +2197,6 @@ class KPrinterCardEditor extends HTMLElement {
   }
 
   _emitConfig() {
-    // The theme is persisted here rather than at each change: an opacity slider
-    // emits on every pointer move, and each one would otherwise be a
-    // localStorage write. The card saves the same thing again from setConfig.
-    saveThemeToStorage(generateCardId(this._cfg), this._cfg.theme);
     this.dispatchEvent(new CustomEvent("config-changed", {
       detail: { config: withoutDefaults(this._cfg, KPrinterCard.defaultConfig()) },
       bubbles: true,

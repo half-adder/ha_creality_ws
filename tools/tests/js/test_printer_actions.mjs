@@ -83,6 +83,44 @@ test("a button named in hidden_buttons never shows (#37)", () => {
   assert.ok(some.includes("pause"), `the rest stay: ${some}`);
 });
 
+/** A card with a power plug that is off, and its power chip's state class. */
+function poweredOff(callService) {
+  const { c } = card({ power: "switch.plug" }, { "switch.plug": { state: "off", attributes: {} } });
+  c.hass = { ...c._hass, callService };
+  const chip = () => c._root.getElementById("chips-container").innerHTML.match(/chip (power-\w+)/)?.[1];
+  const press = () => {
+    const btn = c._root.getElementById("power");
+    c._root.getElementById("chips-container")._listeners.click.forEach((fn) => fn({ target: { closest: () => btn } }));
+  };
+  return { c, chip, press };
+}
+
+test("the power chip goes back to off when the plug never turns on", async () => {
+  // Pressing power shows "on" for 2 s; nothing redrew the chip when that
+  // window ran out, so it said "on" until some watched entity changed.
+  const { chip, press } = poweredOff(async () => {});
+  assert.equal(chip(), "power-off");
+  press();
+  assert.equal(chip(), "power-on", "no optimistic on");
+  await new Promise((done) => setTimeout(done, 2300));
+  assert.equal(chip(), "power-off");
+});
+
+test("a failed power-on is handled and the chip goes back to off", async () => {
+  const unhandled = [];
+  const onUnhandled = (err) => unhandled.push(err);
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const { chip, press } = poweredOff(async () => { throw new Error("plug unreachable"); });
+    press();
+    await new Promise((done) => setTimeout(done, 50));
+    assert.equal(chip(), "power-off", "the chip still says on after the call failed");
+    assert.deepEqual(unhandled.map((e) => e?.message), [], "the failed call was an unhandled rejection");
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
 const run = async () => {
   let failed = 0;
   for (const [name, fn] of tests) {

@@ -79,18 +79,31 @@ test("a migrated colour is what the editor then shows", () => {
   assert.deepEqual(Array.from(form.data.stop_icon), [255, 255, 255]);
 });
 
-test("a theme restored from browser storage is migrated too", () => {
+test("a theme stored by an older version in browser storage is not read", () => {
+  // Older versions kept a copy per card in localStorage and loaded it for a
+  // config without a theme. Those entries are still in users' browsers.
   const { KPrinterCard, sandbox } = loadPrinterCard();
+  const id = Buffer.from("P-sensor.s", "latin1").toString("base64")
+    .replace(/[^a-zA-Z0-9]/g, "").substring(0, 16);
   sandbox.localStorage._seed(
     "k-printer-card-themes",
-    JSON.stringify({
-      [sandbox.generateCardId({ name: "P", status: "sensor.s" })]:
-        { resume_icon: "rgba(0, 0, 0, 0.9)" },
-    }),
+    JSON.stringify({ [id]: { resume_icon: "#123456" } }),
   );
   const card = new KPrinterCard();
-  card.setConfig({ name: "P", status: "sensor.s" }); // no theme -> storage path
-  assert.equal(card._cfg.theme.resume_icon, "#000000");
+  card.setConfig({ name: "P", status: "sensor.s" });
+  assert.equal(card._cfg.theme.resume_icon, KPrinterCard.defaultConfig().theme.resume_icon);
+});
+
+test("a theme left in browser storage does not override a default-theme dashboard", () => {
+  // Since R44 a dashboard with every colour at its default carries no theme
+  // key, and "no theme" used to mean "load this browser's stored copy", which
+  // could be an old custom theme from before a reset.
+  const { KPrinterCard } = loadPrinterCard();
+  const cfg = { name: "K1C", status: "sensor.k1c_print_status" };
+  new KPrinterCard().setConfig({ ...cfg, theme: { pause_bg: "#ff0000" } });
+  const card = new KPrinterCard();
+  card.setConfig(cfg);
+  assert.equal(card._cfg.theme.pause_bg, KPrinterCard.defaultConfig().theme.pause_bg);
 });
 
 // --------------------------------------------------------------------------- //

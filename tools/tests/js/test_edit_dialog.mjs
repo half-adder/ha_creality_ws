@@ -496,6 +496,28 @@ test("the edit dialog announces itself and closes on Escape", async () => {
   );
 });
 
+test("the saved toast outlives the dialog it was raised in", async () => {
+  // _showToast puts a toast inside the open dialog (the top layer), and a
+  // successful save closes that dialog straight after, taking the toast with
+  // it: "Material saved" was never on screen.
+  const { card } = await setup();
+  card._showEditDialog(SLOT);
+  const save = (function find(node) {
+    if (node?.className === "dialog-btn primary") return node;
+    for (const child of node?.children ?? []) {
+      const found = find(child);
+      if (found) return found;
+    }
+    return null;
+  })(overlays(card)[0]);
+  save.fire("click");
+  await new Promise((done) => setTimeout(done, 20));
+  assert.equal(overlays(card).length, 0, "the save closed the dialog");
+  const toast = card._root.children.find((c) => c.className === "cfs-toast");
+  assert.ok(toast, "no toast left on the card after the save");
+  assert.equal(toast.textContent, card._t("toast_saved"));
+});
+
 let failed = 0;
 for (const [name, fn] of tests) {
   try { await fn(); console.log(`ok   ${name}`); }
