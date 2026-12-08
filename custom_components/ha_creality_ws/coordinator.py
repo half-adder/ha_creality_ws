@@ -711,6 +711,10 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         watch = self._job_end_watch
         return watch.seen_running and not watch.ended
 
+    def job_under_way(self) -> bool:
+        """`_job_under_way` for the job as it is now, for the entities."""
+        return self._job_under_way(self._job_state())
+
     def _keep_queued(self, state: str) -> bool:
         """Whether a pause/resume already queued still belongs to this job.
 

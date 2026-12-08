@@ -118,7 +118,7 @@ async def test_a_numeric_current_object_is_shown(hass: HomeAssistant, fake_print
     """#106: firmware sending the object as a number raised AttributeError
     every few seconds and left the sensor stale."""
     entry = await _add(hass)
-    await fake_printer.instances[-1].feed({"current_object": 3, "printFileName": "/usr/data/printer_data/gcodes/a.gcode"})
+    await fake_printer.instances[-1].feed({"current_object": 3, "printFileName": "/usr/data/printer_data/gcodes/a.gcode", "state": 1})
     await hass.async_block_till_done()
     sensor = next(
         e.entity_id for e in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)

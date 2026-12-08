@@ -163,32 +163,58 @@ def test_the_start_trace_clears_the_last_jobs_card_and_starts_on_its_own_tag():
     assert not any(tag.endswith("_1792915744_live") for tag in cleared)
 
 
-def test_the_current_object_clears_when_the_print_ends():
-    """A K1C keeps printFileName and current_object after the job ends, so
-    the sensor kept the last object name while the printer sat finished."""
-    from types import SimpleNamespace
-
+def _current_object_after(name, *, then=()):
+    """Replay a capture (and `then`) through the real coordinator, reading
+    Current Object after every frame."""
     from custom_components.ha_creality_ws.sensor import CurrentObjectSensor
 
-    merged: dict = {}
-    lines = (FIXTURES / "k1c_print_end.jsonl").read_text(encoding="utf-8").splitlines()[1:]
-    coord = SimpleNamespace(
-        client=SimpleNamespace(_host="10.0.0.5"),
-        data=merged,
-        available=True,
-        power_is_off=lambda: False,
-        paused_flag=lambda: False,
-    )
+    coord, hass = _coordinator(targets=())
     sensor = CurrentObjectSensor(coord)
+    lines = (FIXTURES / name).read_text(encoding="utf-8").splitlines()[1:]
+    records = [json.loads(line) for line in lines]
+    t = records[-1]["t"]
+    for dt, fields in then:
+        t += dt
+        records.append({"t": t, "frame": fields})
+    merged: dict = {}
     seen = []
-    for line in lines:
-        merged.update(coerce_numbers(json.loads(line)["frame"]))
-        seen.append(sensor.native_value)
-    # The object is shown while printing, then cleared at the end.
-    assert "BODY1_ID_0_COPY_0" in seen
-    assert derive_print_state(merged) == "completed"
-    assert merged["current_object"] == "BODY1_ID_0_COPY_0"
-    assert sensor.native_value == "not_printing"
+    for rec in records:
+        hass.loop.now = 1000.0 + rec["t"]
+        merged.update(coerce_numbers(rec["frame"]))
+        _frame_calls(coord, hass, **merged)
+        seen.append((derive_print_state(coord.data), sensor.native_value))
+    return seen, coord
+
+
+def test_the_current_object_clears_when_the_print_ends():
+    """A K1C keeps printFileName and current_object after the job ends, so
+    the sensor kept the last object name while the printer sat finished. The
+    printer later resets the progress to 0 with the file kept in state 0
+    (R10), which derives as "processing", and the name came back."""
+    seen, coord = _current_object_after(
+        "k1c_print_end.jsonl", then=[(60, {"printProgress": 0})]
+    )
+    # The object is shown while printing, then cleared at the end...
+    assert ("printing", "BODY1_ID_0_COPY_0") in seen
+    assert seen[-2] == ("completed", "not_printing")
+    # ...and stays cleared once the progress resets.
+    assert coord.data["current_object"] == "BODY1_ID_0_COPY_0"
+    assert seen[-1] == ("processing", "not_printing")
+
+
+def test_the_current_object_clears_after_a_cancel_that_idles_in_state_0():
+    """A cancel that leaves state 0 with the file named reads "processing"
+    for as long as the file stays selected."""
+    seen, _coord = _current_object_after(
+        "k1c_print_start.jsonl",
+        then=[
+            (30, {"withSelfTest": 100, "printProgress": 5, "current_object": "BODY1_ID_0_COPY_0"}),
+            (5, {"state": 0, "printProgress": 0}),
+            (60, {"printJobTime": 0}),
+        ],
+    )
+    assert seen[-3] == ("printing", "BODY1_ID_0_COPY_0")
+    assert seen[-1] == ("processing", "not_printing")
 
 
 def test_a_reprint_after_a_restart_onto_a_stopped_job_is_announced_and_so_is_its_cancel():
