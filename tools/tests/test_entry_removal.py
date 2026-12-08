@@ -65,6 +65,12 @@ class HassStub:
         self.calls: list[tuple[str, str, dict]] = []
         self.fail_on: set[str] = set()
         self.services = SimpleNamespace(async_call=self._async_call)
+        self.data: dict = {}
+
+        async def _unload_platforms(_entry, _platforms):
+            return True
+
+        self.config_entries = SimpleNamespace(async_unload_platforms=_unload_platforms)
 
     async def _async_call(self, domain, service, data, **_kw):
         if f"{domain}.{service}" in self.fail_on:
@@ -91,6 +97,36 @@ def test_every_tag_this_printer_owns_is_dismissed():
         "ha_creality_ws_abc123_soon",
         "ha_creality_ws_abc123_alert",
     }
+    assert {c[2]["message"] for c in hass.calls} == {"clear_notification"}
+
+
+def test_a_card_on_its_own_job_tag_is_dismissed_too():
+    """A K1C or K2 Plus card lives on `<base>_<printStartTime>_live` (R98), and
+    removal dismissed only the shared `<base>_live`, leaving that card on the
+    phone. Home Assistant unloads the entry before removing it, so the
+    coordinator's tag is taken from the unload."""
+    from test_notification_live import HassStub as LiveHass, _build, _frame, _printing
+
+    live_hass = LiveHass()
+    coord = _build(live_hass)
+    coord._notify_targets = ["notify.mobile_app_s24"]
+    coord._notify_live = True
+    coord._notify_primed = True
+    started = _frame(coord, live_hass, **_printing(40, printStartTime=1792915744))
+    card_tag = f"{coord._notify_tag_base()}_1792915744_live"
+    assert [p for p in started if p["data"]["tag"] == card_tag], "no card to dismiss"
+
+    entry = fake_config_entry("abc123", options={"notify_targets": ["notify.mobile_app_s24"]})
+    hass = HassStub()
+    hass.data = {"ha_creality_ws": {entry.entry_id: coord}}
+    module = _load_package_init()
+    run = asyncio.get_event_loop().run_until_complete
+    assert run(module.async_unload_entry(hass, entry))
+    run(module.async_remove_entry(hass, entry))
+
+    tags = {c[2]["data"]["tag"] for c in hass.calls}
+    assert card_tag in tags
+    assert {f"{coord._notify_tag_base()}_{s}" for s in ("live", "soon", "alert")} <= tags
     assert {c[2]["message"] for c in hass.calls} == {"clear_notification"}
 
 

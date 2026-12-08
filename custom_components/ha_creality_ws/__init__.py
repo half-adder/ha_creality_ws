@@ -75,6 +75,10 @@ from .utils import (
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS: list[str] = ["sensor", "camera", "button", "number", "fan", "light", "image"]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+# Live-card tags of an unloaded entry, kept for `async_remove_entry`: a card
+# can sit on a per-job tag (R98) that only the coordinator knew. Outside
+# `hass.data[DOMAIN]`, which holds only coordinators.
+_LIVE_CARD_TAGS = f"{DOMAIN}_live_card_tags"
 
 # Import integration version from manifest
 
@@ -1042,17 +1046,18 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     these tags again, so a live card left behind would sit on a phone showing a
     printer that no longer exists in Home Assistant.
 
-    Runs after the coordinator is gone, so it works from the entry alone.
+    Runs after the coordinator is gone, so it works from the entry, plus the
+    live-card tags the unload kept: a card on its job's own tag (R98) is not
+    derivable from the entry.
     """
+    job_tags = hass.data.get(_LIVE_CARD_TAGS, {}).pop(entry.entry_id, ())
     targets = coerce_targets(entry.options)
     if not targets:
         return
 
     tag_base = notify_tag_base(entry.entry_id)
-    payloads = [
-        build_clear_payload(f"{tag_base}_{suffix}")
-        for suffix in ("live", "soon", "alert")
-    ]
+    tags = (*job_tags, *(f"{tag_base}_{suffix}" for suffix in ("live", "soon", "alert")))
+    payloads = [build_clear_payload(tag) for tag in dict.fromkeys(tags)]
 
     for target in targets:
         # The dismiss marker renders as literal body text anywhere but the
@@ -1087,6 +1092,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if unload_ok:
         await coord.async_stop()
         hass.data[DOMAIN].pop(entry.entry_id)
+        hass.data.setdefault(_LIVE_CARD_TAGS, {})[entry.entry_id] = coord.live_card_tags()
 
     # The Lovelace resources and the static paths are deliberately left in
     # place. Removing a resource would break any dashboard still referencing the

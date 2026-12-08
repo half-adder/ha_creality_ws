@@ -1085,6 +1085,51 @@ def test_the_reminder_is_cleared_even_with_completion_notifications_off():
     assert f"{coord._notify_tag_base()}_live" in tags
 
 
+def _soon_cleared_at_the_end(coord, hass):
+    coord.hass.loop.advance(NOTIFY_LIVE_MIN_INTERVAL_SECS + 1)
+    payloads = _frame(coord, hass, **_printing(100, printLeftTime=0))
+    return f"{coord._notify_tag_base()}_soon" in {c["data"]["tag"] for c in _clears(payloads)}
+
+
+def test_the_reminder_is_cleared_at_the_end_with_the_live_card_off():
+    """Its dismissal rode on retiring the card, which `_update_live_card`
+    does only with the card on: without it, "finishing in 2 min" stayed up."""
+    coord, hass = _coordinator(live=False)
+    coord._notify_minutes_to_end = True
+    _frame(coord, hass, **_printing(50, printLeftTime=900))
+    coord.hass.loop.advance(NOTIFY_LIVE_MIN_INTERVAL_SECS + 1)
+    assert _soon(_frame(coord, hass, **_printing(97, printLeftTime=120)))
+    assert _soon_cleared_at_the_end(coord, hass)
+
+
+def test_the_reminder_is_cleared_at_the_end_after_the_card_was_hidden():
+    """Hide retires the card, so there was no card left to retire at the end."""
+    coord, hass = _coordinator()
+    coord._notify_minutes_to_end = True
+    _frame(coord, hass, **_printing(50, printLeftTime=900))
+    coord.hass.loop.advance(NOTIFY_LIVE_MIN_INTERVAL_SECS + 1)
+    assert _soon(_frame(coord, hass, **_printing(97, printLeftTime=120)))
+    asyncio.get_event_loop().run_until_complete(
+        coord.async_handle_notification_action(coord._notify_action_ids()["dismiss"])
+    )
+    pending, hass.tasks = hass.tasks, []
+    asyncio.get_event_loop().run_until_complete(asyncio.gather(*pending))
+    hass.calls.clear()
+    assert _soon_cleared_at_the_end(coord, hass)
+
+
+def test_the_reminder_is_cleared_at_the_end_after_a_restart_inside_its_window():
+    """The reminder went out before the restart; the baseline latched the
+    window as already reminded but not as a reminder on the phone."""
+    coord, hass = _coordinator()
+    coord._notify_minutes_to_end = True
+    coord._notify_primed = False
+    _frame(coord, hass, **_printing(97, printLeftTime=120))  # the baseline
+    coord.hass.loop.advance(1)
+    assert _soon(_frame(coord, hass, **_printing(98, printLeftTime=60))) == []
+    assert _soon_cleared_at_the_end(coord, hass)
+
+
 # --------------------------------------------------------------------------- #
 # Platform capability, resolved alerts, payload conformance
 # --------------------------------------------------------------------------- #
@@ -1173,6 +1218,35 @@ def test_one_condition_resolving_does_not_dismiss_the_others_alert():
     tags = {c["data"]["tag"] for c in _clears(payloads)}
     assert f"{coord._notify_tag_base()}_alert" not in tags
     assert coord._alert_showing is True
+
+
+def test_an_alert_from_before_a_restart_is_taken_away_when_the_error_clears():
+    """`_alert_showing` is memory only, and the baseline adopted the error
+    without the alert it had put on the phone: the clear never went out."""
+    coord, hass = _coordinator(live=False)
+    coord._notify_primed = False
+    _frame(coord, hass, **_printing(40, err={"errcode": 2000, "key": 1}))  # the baseline
+    coord.hass.loop.advance(1)
+    payloads = _frame(coord, hass, **_printing(40, err={"errcode": 0, "key": 0}))
+    tags = {c["data"]["tag"] for c in _clears(payloads)}
+    assert f"{coord._notify_tag_base()}_alert" in tags
+
+
+def test_an_alert_whose_error_cleared_during_a_restart_is_taken_away_at_once():
+    """Nothing is left to clear later, so the baseline does it, as it does for
+    the live card."""
+    coord, hass = _coordinator(live=False)
+    coord._notify_primed = False
+    payloads = _frame(coord, hass, **_printing(40))  # the baseline
+    tags = {c["data"]["tag"] for c in _clears(payloads)}
+    assert f"{coord._notify_tag_base()}_alert" in tags
+
+
+def test_no_alert_is_cleared_at_a_restart_with_alerts_off():
+    coord, hass = _coordinator(live=False)
+    coord._notify_error = False
+    coord._notify_primed = False
+    assert _clears(_frame(coord, hass, **_printing(40))) == []
 
 
 def test_nothing_is_dismissed_when_no_alert_was_ever_shown():
@@ -1481,6 +1555,30 @@ def test_a_stop_reported_with_its_clock_reset_is_announced_once():
     assert len(stopped) == 1, f"stop announced {len(stopped)} times"
     assert started == []
     assert len(_events(payloads)) == 1
+
+
+def test_a_reprint_after_a_stop_seen_only_as_state_4_is_a_new_job():
+    """A job cancelled during its self-test never ran, so the watch never armed
+    and the stop came from `state == 4` alone. Nothing then marked an ending
+    that the reprint could restart from: the same file printing again fired no
+    print_started, and its own cancel was silent."""
+    coord, hass = _coordinator()
+    _frame(coord, hass, **_printing(0, printJobTime=0, printLeftTime=0, withSelfTest=5))
+    first = _frame(coord, hass, **_printing(0, printJobTime=0, printLeftTime=0, state=4))
+    assert len(_events(first)) == 1
+    hass.events.clear()
+
+    hass.loop.advance(NOTIFY_LIVE_MIN_INTERVAL_SECS + 1)
+    _frame(coord, hass, **_printing(0, printJobTime=0, printLeftTime=900))
+    hass.loop.advance(NOTIFY_LIVE_MIN_INTERVAL_SECS + 1)
+    _frame(coord, hass, **_printing(30, printJobTime=300, printLeftTime=600))
+    hass.loop.advance(NOTIFY_LIVE_MIN_INTERVAL_SECS + 1)
+    again = _frame(coord, hass, **_printing(0, printJobTime=0, printLeftTime=0, state=4))
+
+    names = [e for e, _ in hass.events]
+    assert names.count("ha_creality_ws_print_started") == 1
+    assert names.count("ha_creality_ws_print_stopped") == 1
+    assert len(_events(again)) == 1
 
 
 def test_a_self_test_at_the_start_reads_starting_not_finishing():

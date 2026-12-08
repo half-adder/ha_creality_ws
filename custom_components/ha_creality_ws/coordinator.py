@@ -1060,9 +1060,31 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         self._notified_filament_runout = self._runout_reported(d)
 
+        # An alert outlives the process too, and `_alert_showing` is memory
+        # only. A condition still reported is taken to have its alert on the
+        # phone, so it is cleared when it resolves. One already resolved has
+        # nothing left to clear it later, so it is cleared now, as the card is
+        # below: at worst one clear for a tag with nothing on it, once per
+        # restart. Not off an empty baseline, which says nothing either way.
+        if self._notify_error and d:
+            if self._last_error_code != 0 or self._notified_filament_runout:
+                self._alert_showing = True
+            else:
+                self._notify_dispatch(
+                    build_clear_payload(f"{self._notify_tag_base()}_alert"),
+                    kind="alert:clear:adopt",
+                    mobile_only=True,
+                )
+
         left_s = self._print_seconds_left(d)
         self._notified_minutes_to_end = bool(
             left_s is not None and 0 < (left_s / 60.0) <= self._minutes_to_end_value
+        )
+        # Inside the window with the reminder on, the process before the
+        # restart sent it, so it is on the phone and needs taking away at the
+        # end. At worst one clear for a tag with nothing on it.
+        self._soon_reminder_sent = (
+            self._notified_minutes_to_end and self._notify_minutes_to_end
         )
 
         self._last_job_time = safe_float(d.get("printJobTime"))
@@ -1078,6 +1100,9 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             paused_flag=self._paused_flag,
         )
         self._notified_stopped = primed_state == "stopped"
+        if self._notified_stopped:
+            # So the next print, the same file included, is a new job.
+            self._job_end_watch.mark_ended()
 
         # The card is baselined too, or a restart would push a live activity for
         # a print that finished last week -- issue #112 reincarnated as a push.
@@ -1288,6 +1313,19 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if deliver:
             self._update_live_card(self._live_snapshot())
 
+        # The reminder is on its own tag, so no banner will ever supersede it
+        # and it always needs taking away by hand once the job is no longer
+        # busy. Not tied to retiring the card: with the card off, hidden, or
+        # not yet started after a restart, that never happens. Held while a
+        # stop is being confirmed, as the card is; `_announce_early_end`
+        # clears it if the stop is real.
+        if (
+            self._soon_reminder_sent
+            and state not in BUSY_PRINT_STATES
+            and not self._job_end_watch.pending()
+        ):
+            self._soon_dismiss_owed = True
+
         # Detection below is deliberately *not* wrapped in the per-event
         # option checks -- only the sends are. Three reasons:
         #   * `_notified_completed` is the sole input to is_new_job_cycle(), so
@@ -1328,6 +1366,8 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 )
             self._fire_print_event(BUS_EVENT_PRINT_STOPPED, d, job)
             self._notified_stopped = True
+            # The watch did not call this end, so it would not know a reprint.
+            self._job_end_watch.mark_ended()
 
         # 2) Error
         code = self._error_code(d)
@@ -1756,9 +1796,6 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 # restart re-latches it -- produced neither a banner nor a
                 # dismissal, and the card sat on the phone for good.
                 self._card_dismiss_owed = True
-                # The reminder is on its own tag, so no banner will ever
-                # supersede it and it always needs taking away by hand.
-                self._soon_dismiss_owed = self._soon_reminder_sent
                 self._clear_live_card(finished=finished, send=False)
             return
 
@@ -2445,6 +2482,15 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         `printStartTime` on, and the old card would be left behind.
         """
         return self._live_tag_current or self._job_live_tag()
+
+    def live_card_tags(self) -> tuple[str, ...]:
+        """The live-card tags a card of this printer may sit on now.
+
+        For `async_remove_entry`, which runs after the coordinator is gone and
+        can rebuild only the shared tag: the card's remembered tag and, for a
+        card from before a restart, the current job's.
+        """
+        return tuple(dict.fromkeys((self._live_tag(), self._job_live_tag())))
 
     def _notify_tag_base(self) -> str:
         """Stable tag prefix for this printer.

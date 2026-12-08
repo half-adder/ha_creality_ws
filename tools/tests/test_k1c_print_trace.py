@@ -24,7 +24,8 @@ from custom_components.ha_creality_ws.utils import coerce_numbers, derive_print_
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
-def _replay(name, *, templates=None):
+def _replay(name, *, templates=None, then=()):
+    """Replay a capture, then `then`: (seconds later, fields changed) frames."""
     coord, hass = _coordinator(targets=("notify.mobile_app_pixel",))
     coord._notify_primed = False
     if templates:
@@ -33,8 +34,12 @@ def _replay(name, *, templates=None):
     statuses: list[tuple[float, str]] = []
     pushes: list[tuple[float, str, dict]] = []
     lines = (FIXTURES / name).read_text(encoding="utf-8").splitlines()[1:]
-    for line in lines:
-        rec = json.loads(line)
+    records = [json.loads(line) for line in lines]
+    t = records[-1]["t"]
+    for dt, fields in then:
+        t += dt
+        records.append({"t": t, "frame": fields})
+    for rec in records:
         hass.loop.now = 1000.0 + rec["t"]
         merged.update(coerce_numbers(rec["frame"]))
         for call in _frame_calls(coord, hass, **merged):
@@ -87,7 +92,11 @@ def test_the_latched_material_flag_never_raises_a_runout_alert():
     """materialStatus is 1 through this whole start, filament loaded (R82)."""
     _statuses, pushes, _events, lines = _replay("k1c_print_start.jsonl")
     assert all(json.loads(line)["frame"].get("materialStatus", 1) == 1 for line in lines[:1])
-    assert not [d for _t, _m, d in pushes if d.get("tag", "").endswith("_alert")]
+    # A clear at the baseline is for an alert from before a restart, not one.
+    assert not [
+        d for _t, m, d in pushes
+        if d.get("tag", "").endswith("_alert") and m != CLEAR_NOTIFICATION_MARKER
+    ]
 
 
 def test_a_job_start_never_reads_idle_and_starts_one_card():
@@ -127,7 +136,8 @@ def test_a_real_runout_alerts_once_and_holds_until_the_filament_is_back():
         if not runout or runout[-1][1] != now:
             runout.append((rec["t"], now))
     assert alerts == [27.008]
-    assert clears == [122.001]
+    # 0.0: the baseline clears an alert a restart may have left behind.
+    assert clears == [0.0, 122.001]
     assert runout == [(0.0, False), (27.008, True), (122.001, False)]
 
 
@@ -179,3 +189,31 @@ def test_the_current_object_clears_when_the_print_ends():
     assert derive_print_state(merged) == "completed"
     assert merged["current_object"] == "BODY1_ID_0_COPY_0"
     assert sensor.native_value == "not_printing"
+
+
+def test_a_reprint_after_a_restart_onto_a_stopped_job_is_announced_and_so_is_its_cancel():
+    """The capture opens on the last job cancelled (state 4, file kept), which
+    is where a restart of Home Assistant primes. The baseline took that stop as
+    announced, but nothing had watched a job run, and a reprint of the same file
+    never runs `printJobTime` backwards (a stop already reset it to 0): the
+    reprint fired no print_started and its cancel no banner and no
+    print_stopped."""
+    _statuses, pushes, events, _lines = _replay(
+        "k1c_print_start.jsonl",
+        then=[
+            (30, {"withSelfTest": 100, "printProgress": 5, "printJobTime": 200,
+                  "printLeftTime": 1800, "TotalLayer": 100, "layer": 3}),
+            (60, {"printProgress": 12, "printJobTime": 400, "printLeftTime": 1600, "layer": 8}),
+            # Cancelled from the screen: state 7, then 4 with the progress reset.
+            (5, {"state": 7}),
+            (20, {"state": 4, "printProgress": 0}),
+        ],
+    )
+    names = [name for name, _data in events]
+    assert names.count("ha_creality_ws_print_started") == 1
+    assert names.count("ha_creality_ws_print_stopped") == 1
+    stops = [
+        d for _t, m, d in pushes
+        if m != CLEAR_NOTIFICATION_MARKER and d.get("notification_icon") == "mdi:stop-circle"
+    ]
+    assert len(stops) == 1
