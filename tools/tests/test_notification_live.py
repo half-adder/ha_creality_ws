@@ -1220,6 +1220,35 @@ def test_one_condition_resolving_does_not_dismiss_the_others_alert():
     assert coord._alert_showing is True
 
 
+def test_an_alert_from_before_a_restart_is_taken_away_when_the_error_clears():
+    """`_alert_showing` is memory only, and the baseline adopted the error
+    without the alert it had put on the phone: the clear never went out."""
+    coord, hass = _coordinator(live=False)
+    coord._notify_primed = False
+    _frame(coord, hass, **_printing(40, err={"errcode": 2000, "key": 1}))  # the baseline
+    coord.hass.loop.advance(1)
+    payloads = _frame(coord, hass, **_printing(40, err={"errcode": 0, "key": 0}))
+    tags = {c["data"]["tag"] for c in _clears(payloads)}
+    assert f"{coord._notify_tag_base()}_alert" in tags
+
+
+def test_an_alert_whose_error_cleared_during_a_restart_is_taken_away_at_once():
+    """Nothing is left to clear later, so the baseline does it, as it does for
+    the live card."""
+    coord, hass = _coordinator(live=False)
+    coord._notify_primed = False
+    payloads = _frame(coord, hass, **_printing(40))  # the baseline
+    tags = {c["data"]["tag"] for c in _clears(payloads)}
+    assert f"{coord._notify_tag_base()}_alert" in tags
+
+
+def test_no_alert_is_cleared_at_a_restart_with_alerts_off():
+    coord, hass = _coordinator(live=False)
+    coord._notify_error = False
+    coord._notify_primed = False
+    assert _clears(_frame(coord, hass, **_printing(40))) == []
+
+
 def test_nothing_is_dismissed_when_no_alert_was_ever_shown():
     coord, hass = _coordinator()
     _frame(coord, hass, **_printing(40))

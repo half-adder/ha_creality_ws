@@ -92,7 +92,11 @@ def test_the_latched_material_flag_never_raises_a_runout_alert():
     """materialStatus is 1 through this whole start, filament loaded (R82)."""
     _statuses, pushes, _events, lines = _replay("k1c_print_start.jsonl")
     assert all(json.loads(line)["frame"].get("materialStatus", 1) == 1 for line in lines[:1])
-    assert not [d for _t, _m, d in pushes if d.get("tag", "").endswith("_alert")]
+    # A clear at the baseline is for an alert from before a restart, not one.
+    assert not [
+        d for _t, m, d in pushes
+        if d.get("tag", "").endswith("_alert") and m != CLEAR_NOTIFICATION_MARKER
+    ]
 
 
 def test_a_job_start_never_reads_idle_and_starts_one_card():
@@ -132,7 +136,8 @@ def test_a_real_runout_alerts_once_and_holds_until_the_filament_is_back():
         if not runout or runout[-1][1] != now:
             runout.append((rec["t"], now))
     assert alerts == [27.008]
-    assert clears == [122.001]
+    # 0.0: the baseline clears an alert a restart may have left behind.
+    assert clears == [0.0, 122.001]
     assert runout == [(0.0, False), (27.008, True), (122.001, False)]
 
 

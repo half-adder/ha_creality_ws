@@ -1044,6 +1044,22 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         self._notified_filament_runout = self._runout_reported(d)
 
+        # An alert outlives the process too, and `_alert_showing` is memory
+        # only. A condition still reported is taken to have its alert on the
+        # phone, so it is cleared when it resolves. One already resolved has
+        # nothing left to clear it later, so it is cleared now, as the card is
+        # below: at worst one clear for a tag with nothing on it, once per
+        # restart. Not off an empty baseline, which says nothing either way.
+        if self._notify_error and d:
+            if self._last_error_code != 0 or self._notified_filament_runout:
+                self._alert_showing = True
+            else:
+                self._notify_dispatch(
+                    build_clear_payload(f"{self._notify_tag_base()}_alert"),
+                    kind="alert:clear:adopt",
+                    mobile_only=True,
+                )
+
         left_s = self._print_seconds_left(d)
         self._notified_minutes_to_end = bool(
             left_s is not None and 0 < (left_s / 60.0) <= self._minutes_to_end_value
