@@ -1,6 +1,8 @@
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 from conftest import restore_stubs
 
 # Mock homeassistant.helpers.update_coordinator
@@ -140,19 +142,84 @@ def test_pause_is_not_sent_to_a_stopped_print(monkeypatch):
 
 
 def test_pause_is_queued_while_the_printer_is_still_warming_up(monkeypatch):
-    """state 0 is processing: busy, but not yet printing, so the pause waits."""
+    """A job starting runs its self-test before it prints (state 1 with
+    withSelfTest 1-99 on the K1C start capture): busy, not yet printing, so the
+    pause waits for the print itself."""
     async def run():
         coord, sent = _coord_with_send(monkeypatch)
-        coord.data = dict(PRINTING, state=0)
+        coord.data = dict(PRINTING, printProgress=0, withSelfTest=1)
         await coord.request_pause()
         assert sent == []
         assert coord.pending_pause() is True
 
         # ...and lands on the frame that starts printing.
-        coord.data = dict(PRINTING)
+        coord.data = dict(PRINTING, withSelfTest=100)
         await coord._flush_pending()
         assert sent == [{"pause": 1}]
         assert coord.pending_pause() is False
+
+    asyncio.run(run())
+
+
+# What a printer reports for as long as it sits idle after a job: state 0 with
+# the last file still named and the progress reset to 0 (R10's telemetry, and
+# a cancelled job ends the same way). It derives as "processing".
+IDLE_AFTER_A_JOB = {
+    "printFileName": "/x/a.gcode",
+    "printProgress": 0,
+    "state": 0,
+    "deviceState": 0,
+}
+
+
+@pytest.mark.parametrize("press", ["request_pause", "request_resume"])
+def test_a_press_on_a_printer_idle_after_its_job_does_not_fire_on_the_next(monkeypatch, press):
+    """"processing" counted as a job about to start, so a press on an idle
+    printer that merely kept its last file name was queued, survived every idle
+    frame, and paused (or resumed) the next print on its first frame."""
+    async def run():
+        coord, sent = _coord_with_send(monkeypatch)
+        coord.data = dict(IDLE_AFTER_A_JOB)
+        await getattr(coord, press)()
+        for _ in range(3):  # the printer idles on
+            await coord._flush_pending()
+        assert coord.pending_pause() is False
+        assert coord.pending_resume() is False
+
+        # The next print starts.
+        coord.data = {"printFileName": "/x/b.gcode", "printProgress": 1, "state": 1, "deviceState": 1}
+        await coord._flush_pending()
+        assert sent == []
+
+    asyncio.run(run())
+
+
+def test_a_pause_queued_in_a_job_that_then_idles_is_dropped(monkeypatch):
+    """A job ended by a cancel that leaves state 0 behind (rather than 4) sits
+    in "processing" too. Once the end is confirmed the queue goes with it."""
+    async def run():
+        coord, sent = _coord_with_send(monkeypatch)
+        watch = coord._job_end_watch
+        coord.data = dict(PRINTING, deviceState=7)  # homing: queued
+        watch.observe(state="printing", progress=10, filename="demo.gcode", now_mono=0.0)
+        await coord.request_pause()
+        assert coord.pending_pause() is True
+
+        # A state-0 stretch inside the job is not its end: the pause waits.
+        coord.data = dict(PRINTING, state=0)
+        watch.observe(state="processing", progress=10, filename="demo.gcode", now_mono=1.0)
+        await coord._flush_pending()
+        assert coord.pending_pause() is True
+
+        # It persists until the watch calls the job over.
+        watch.observe(state="processing", progress=10, filename="demo.gcode", now_mono=60.0)
+        assert watch.ended is True
+        await coord._flush_pending()
+        assert coord.pending_pause() is False
+
+        coord.data = {"printFileName": "demo.gcode", "printProgress": 1, "state": 1, "deviceState": 1}
+        await coord._flush_pending()
+        assert sent == []
 
     asyncio.run(run())
 
@@ -161,7 +228,7 @@ def test_a_queued_action_is_dropped_when_the_job_ends(monkeypatch):
     """Otherwise it stays armed and pauses the *next* print as it starts."""
     async def run():
         coord, sent = _coord_with_send(monkeypatch)
-        coord.data = dict(PRINTING, state=0)
+        coord.data = dict(PRINTING, deviceState=7)
         await coord.request_pause()
         assert coord.pending_pause() is True
 
