@@ -2435,6 +2435,15 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """
         return self._live_tag_current or self._job_live_tag()
 
+    def live_card_tags(self) -> tuple[str, ...]:
+        """The live-card tags a card of this printer may sit on now.
+
+        For `async_remove_entry`, which runs after the coordinator is gone and
+        can rebuild only the shared tag: the card's remembered tag and, for a
+        card from before a restart, the current job's.
+        """
+        return tuple(dict.fromkeys((self._live_tag(), self._job_live_tag())))
+
     def _notify_tag_base(self) -> str:
         """Stable tag prefix for this printer.
 

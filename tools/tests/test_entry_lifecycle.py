@@ -50,6 +50,9 @@ class FakeCoordinator:
     async def async_stop(self):
         self.events.append("stop")
 
+    def live_card_tags(self):
+        return ()
+
     async def wait_first_connect(self, timeout=5.0):
         self.events.append(f"wait {timeout}")
         return False

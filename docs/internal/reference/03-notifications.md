@@ -354,7 +354,7 @@ The integration's own `activity` key is read by none of the three (tests use it 
 | `notify_tap_path` | `""` | `coordinator.py:281` | extras |
 | `notify_template_{live,completed,stopped,soon,error,runout}` | `""` | `coordinator.py:285-290` | text |
 
-Defaults live once in `_NOTIFY_SECTIONS` (`config_flow.py:185-205`). A change confined to `NOTIFY_ONLY_OPTION_KEYS` (`const.py:204-219`) is applied in place (`__init__.py:975-985`, `coordinator.py:1880-1922`); anything else reloads, after `notify_options_changed` dismisses the card from phones that lost it (`__init__.py:987-993`). Deleting the entry sends the sentinel for `_live`, `_soon` and `_alert` to every mobile target (`__init__.py:1011-1053`). Unload sends nothing (`coordinator.py:1516-1518`).
+Defaults live once in `_NOTIFY_SECTIONS` (`config_flow.py:185-205`). A change confined to `NOTIFY_ONLY_OPTION_KEYS` (`const.py:204-219`) is applied in place (`__init__.py:975-985`, `coordinator.py:1880-1922`); anything else reloads, after `notify_options_changed` dismisses the card from phones that lost it (`__init__.py:987-993`). Deleting the entry sends the sentinel for `_live`, `_soon` and `_alert` to every mobile target (`__init__.py:1011-1053`), and for the per-job card tag (R98): the unload, which Home Assistant runs before the removal, keeps `coord.live_card_tags()` in `hass.data["ha_creality_ws_live_card_tags"]` for it. Unload sends nothing (`coordinator.py:1516-1518`).
 
 ---
 
