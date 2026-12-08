@@ -66,6 +66,10 @@ class KClient:
         self._stop = asyncio.Event()
         self._connected_once = asyncio.Event()
         self._send_lock = asyncio.Lock()
+        # Serialises start/stop/reconnect. Two overlapping stop() calls both
+        # awaited the same old loop, then each started its own, leaving a
+        # second loop on its own socket that unload could not stop.
+        self._lifecycle_lock = asyncio.Lock()
         self._last_rx = 0.0
         # Set once the current outage has been reported; cleared by data.
         self._warned_unreachable = False
@@ -109,6 +113,10 @@ class KClient:
 
     # ---------- lifecycle ----------
     async def start(self) -> None:
+        async with self._lifecycle_lock:
+            self._start_locked()
+
+    def _start_locked(self) -> None:
         if self._task and not self._task.done():
             return
         self._stop.clear()
@@ -116,6 +124,10 @@ class KClient:
 
     async def stop(self) -> None:
         """Stop the client and close connections."""
+        async with self._lifecycle_lock:
+            await self._stop_locked()
+
+    async def _stop_locked(self) -> None:
         self._stop.set()
         for t in (self._hb_task, self._tick_task):
             if t:
@@ -176,9 +188,12 @@ class KClient:
     async def reconnect(self):
         """Force a reconnection to the WebSocket server."""
         _LOGGER.info("Re-establishing WebSocket connection to retrieve latest state.")
-        self._force_connect = True
-        await self.stop()
-        await self.start()
+        # One hold of the lock for both halves: asyncio.Lock is not
+        # re-entrant, so this calls the locked bodies, not stop()/start().
+        async with self._lifecycle_lock:
+            self._force_connect = True
+            await self._stop_locked()
+            self._start_locked()
 
     # ---------- connectivity loop ----------
     async def _async_resolve_host(self) -> str:

@@ -704,5 +704,79 @@ def test_a_commanded_target_survives_frames_that_do_not_carry_it():
     assert reported == 90
 
 
+def test_overlapping_reconnects_leave_one_loop_that_stop_ends():
+    """Two Reconnect presses while the first still waits on the socket close
+    (up to the library's 10 s against a stuck printer): both stop() calls
+    awaited the same old loop, then each cleared `_task` and started its own,
+    so two loops ran on two sockets, and stop() at unload ended only the
+    second. The first kept feeding an unloaded coordinator."""
+    open_sockets: list[object] = []
+
+    class _SlowCloseWS:
+        def __init__(self):
+            self.closed = asyncio.Event()
+            self._lost: asyncio.Future | None = None
+            self.sent_frame = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if not self.sent_frame:
+                self.sent_frame = True
+                return json.dumps({"nozzleTemp": "200"})
+            await self.closed.wait()
+            raise StopAsyncIteration
+
+        async def send(self, *_a, **_k):
+            """Heartbeats and polls go nowhere."""
+
+        async def close(self, *a, **k):
+            # Like websockets: every caller waits on the same connection loss.
+            if self._lost is None:
+                loop = asyncio.get_running_loop()
+                self._lost = loop.create_future()
+                loop.call_later(0.1, self._lost.set_result, None)
+            await asyncio.shield(self._lost)
+            self.closed.set()
+
+    @asynccontextmanager
+    async def _connect(url, **kwargs):
+        ws = _SlowCloseWS()
+        open_sockets.append(ws)
+        try:
+            yield ws
+        finally:
+            open_sockets.remove(ws)
+
+    def _loops():
+        return [
+            t for t in asyncio.all_tasks()
+            if t.get_name() == "K-ws-loop" and not t.done()
+        ]
+
+    async def run():
+        async def _on_msg(payload):
+            """No-op message handler used for testing."""
+
+        client = KClient("192.0.2.7", _on_msg)
+        with patch.object(ws_client_module.websockets, "connect", _connect):
+            await client.start()
+            assert await client.wait_connected(2.0)
+            await asyncio.gather(client.reconnect(), client.reconnect())
+            await _until(lambda: len(open_sockets) >= 2, timeout=0.5)
+            during = (len(_loops()), len(open_sockets))
+            await client.stop()
+            await asyncio.sleep(0.2)
+            after = (len(_loops()), len(open_sockets))
+            for t in _loops():
+                t.cancel()
+        return during, after
+
+    during, after = asyncio.run(run())
+    assert during == (1, 1), f"loops, sockets after two reconnects: {during}"
+    assert after == (0, 0), f"loops, sockets after stop(): {after}"
+
+
 def teardown_module(_module):
     restore_stubs(__name__)
