@@ -58,6 +58,12 @@ def _coordinator(monkeypatch, notify_completed=True):
         sent.append(message)
 
     monkeypatch.setattr(coord, "_notify_event", _capture)
+    # Dismissals go straight to the fan-out, which needs the services this
+    # stub leaves out. Kept, not asserted: these tests are about the events.
+    coord.dismissals = []
+    monkeypatch.setattr(
+        coord, "_notify_dispatch", lambda payload, **_kw: coord.dismissals.append(payload)
+    )
     return coord, sent
 
 

@@ -1085,6 +1085,51 @@ def test_the_reminder_is_cleared_even_with_completion_notifications_off():
     assert f"{coord._notify_tag_base()}_live" in tags
 
 
+def _soon_cleared_at_the_end(coord, hass):
+    coord.hass.loop.advance(NOTIFY_LIVE_MIN_INTERVAL_SECS + 1)
+    payloads = _frame(coord, hass, **_printing(100, printLeftTime=0))
+    return f"{coord._notify_tag_base()}_soon" in {c["data"]["tag"] for c in _clears(payloads)}
+
+
+def test_the_reminder_is_cleared_at_the_end_with_the_live_card_off():
+    """Its dismissal rode on retiring the card, which `_update_live_card`
+    does only with the card on: without it, "finishing in 2 min" stayed up."""
+    coord, hass = _coordinator(live=False)
+    coord._notify_minutes_to_end = True
+    _frame(coord, hass, **_printing(50, printLeftTime=900))
+    coord.hass.loop.advance(NOTIFY_LIVE_MIN_INTERVAL_SECS + 1)
+    assert _soon(_frame(coord, hass, **_printing(97, printLeftTime=120)))
+    assert _soon_cleared_at_the_end(coord, hass)
+
+
+def test_the_reminder_is_cleared_at_the_end_after_the_card_was_hidden():
+    """Hide retires the card, so there was no card left to retire at the end."""
+    coord, hass = _coordinator()
+    coord._notify_minutes_to_end = True
+    _frame(coord, hass, **_printing(50, printLeftTime=900))
+    coord.hass.loop.advance(NOTIFY_LIVE_MIN_INTERVAL_SECS + 1)
+    assert _soon(_frame(coord, hass, **_printing(97, printLeftTime=120)))
+    asyncio.get_event_loop().run_until_complete(
+        coord.async_handle_notification_action(coord._notify_action_ids()["dismiss"])
+    )
+    pending, hass.tasks = hass.tasks, []
+    asyncio.get_event_loop().run_until_complete(asyncio.gather(*pending))
+    hass.calls.clear()
+    assert _soon_cleared_at_the_end(coord, hass)
+
+
+def test_the_reminder_is_cleared_at_the_end_after_a_restart_inside_its_window():
+    """The reminder went out before the restart; the baseline latched the
+    window as already reminded but not as a reminder on the phone."""
+    coord, hass = _coordinator()
+    coord._notify_minutes_to_end = True
+    coord._notify_primed = False
+    _frame(coord, hass, **_printing(97, printLeftTime=120))  # the baseline
+    coord.hass.loop.advance(1)
+    assert _soon(_frame(coord, hass, **_printing(98, printLeftTime=60))) == []
+    assert _soon_cleared_at_the_end(coord, hass)
+
+
 # --------------------------------------------------------------------------- #
 # Platform capability, resolved alerts, payload conformance
 # --------------------------------------------------------------------------- #

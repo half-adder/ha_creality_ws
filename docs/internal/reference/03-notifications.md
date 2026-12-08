@@ -102,7 +102,7 @@ Priority order, first match wins:
 The printer keeps reporting the last job's file and 100% indefinitely (`coordinator.py:765-769`). Until primed, frames only build a baseline:
 
 - Prime on the first frame carrying both a file name and a progress, or after `NOTIFY_PRIME_GRACE_SECS` = 10 s (`const.py:128`, `coordinator.py:865-871`).
-- `_prime_notification_state` (`coordinator.py:762-847`) marks already-true conditions as already notified: completion if progress >= 100 and not `print_finishing` (R81), the current error code (`787-790`), runout if `_runout_reported` (R82), finishing-soon if already inside the window (`797-800`), started always (`807`), stopped if the state is `stopped` (`808-814`), and then the stop watch is marked ended (`JobEndWatch.mark_ended`) so the next running frame is `RESTARTED`: a reprint of the same file after a stop never runs `printJobTime` backwards, and before this was neither announced nor its cancel.
+- `_prime_notification_state` (`coordinator.py:762-847`) marks already-true conditions as already notified: completion if progress >= 100 and not `print_finishing` (R81), the current error code (`787-790`), runout if `_runout_reported` (R82), finishing-soon if already inside the window (`797-800`), and then the reminder as sent if that option is on, so it is dismissed at the end, started always (`807`), stopped if the state is `stopped` (`808-814`), and then the stop watch is marked ended (`JobEndWatch.mark_ended`) so the next running frame is `RESTARTED`: a reprint of the same file after a stop never runs `printJobTime` backwards, and before this was neither announced nor its cancel.
 - The live card is baselined (`820`) and, when the printer is not busy and the card is enabled, a dismiss sentinel is sent for the live tag (`831-836`, kind `live:clear:adopt`), because `card_active` is in memory and a card from before the restart would otherwise never be removed (`822-830`).
 - Pinned by `tools/tests/test_notifications.py:84-174` (startup baseline, grace window, stale error).
 
@@ -209,7 +209,7 @@ Same payload shape and delivery as completed, `kind=stopped`, icon `mdi:stop-cir
 | Re-arm | estimate rises more than 2 min above the window (`coordinator.py:1121-1123`), new job (`coordinator.py:952`, `1220`) |
 | Option | `notify_minutes_to_end`, value `minutes_to_end_value` default 5 (`coordinator.py:298-299`) |
 | Payload | `build_event_payload(kind=soon, tag=_soon, channel_soon)`, preview only (`coordinator.py:1960-1978`) |
-| Dismissal | when the card retires (`coordinator.py:1436`, `1134-1140`) and on a stop (`coordinator.py:1188-1194`) |
+| Dismissal | once the job is no longer busy, unless a stop is pending confirmation, whether or not a card is up (live card off, hidden, or not restarted yet); settled at frame end (`_soon_dismiss_owed`), and on a stop (`_announce_early_end`). Priming inside the window with the option on sets `_soon_reminder_sent`, since the process before the restart sent the reminder |
 
 ### 6.5 Error
 

@@ -1048,6 +1048,12 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._notified_minutes_to_end = bool(
             left_s is not None and 0 < (left_s / 60.0) <= self._minutes_to_end_value
         )
+        # Inside the window with the reminder on, the process before the
+        # restart sent it, so it is on the phone and needs taking away at the
+        # end. At worst one clear for a tag with nothing on it.
+        self._soon_reminder_sent = (
+            self._notified_minutes_to_end and self._notify_minutes_to_end
+        )
 
         self._last_job_time = safe_float(d.get("printJobTime"))
 
@@ -1274,6 +1280,19 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # tag rather than landing behind a card that is still counting down.
         if deliver:
             self._update_live_card(self._live_snapshot())
+
+        # The reminder is on its own tag, so no banner will ever supersede it
+        # and it always needs taking away by hand once the job is no longer
+        # busy. Not tied to retiring the card: with the card off, hidden, or
+        # not yet started after a restart, that never happens. Held while a
+        # stop is being confirmed, as the card is; `_announce_early_end`
+        # clears it if the stop is real.
+        if (
+            self._soon_reminder_sent
+            and state not in BUSY_PRINT_STATES
+            and not self._job_end_watch.pending()
+        ):
+            self._soon_dismiss_owed = True
 
         # Detection below is deliberately *not* wrapped in the per-event
         # option checks -- only the sends are. Three reasons:
@@ -1745,9 +1764,6 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 # restart re-latches it -- produced neither a banner nor a
                 # dismissal, and the card sat on the phone for good.
                 self._card_dismiss_owed = True
-                # The reminder is on its own tag, so no banner will ever
-                # supersede it and it always needs taking away by hand.
-                self._soon_dismiss_owed = self._soon_reminder_sent
                 self._clear_live_card(finished=finished, send=False)
             return
 
