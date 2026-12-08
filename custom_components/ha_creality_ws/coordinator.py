@@ -1062,6 +1062,9 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             paused_flag=self._paused_flag,
         )
         self._notified_stopped = primed_state == "stopped"
+        if self._notified_stopped:
+            # So the next print, the same file included, is a new job.
+            self._job_end_watch.mark_ended()
 
         # The card is baselined too, or a restart would push a live activity for
         # a print that finished last week -- issue #112 reincarnated as a push.
@@ -1312,6 +1315,8 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 )
             self._fire_print_event(BUS_EVENT_PRINT_STOPPED, d, job)
             self._notified_stopped = True
+            # The watch did not call this end, so it would not know a reprint.
+            self._job_end_watch.mark_ended()
 
         # 2) Error
         code = self._error_code(d)

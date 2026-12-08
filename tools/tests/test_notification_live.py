@@ -1483,6 +1483,30 @@ def test_a_stop_reported_with_its_clock_reset_is_announced_once():
     assert len(_events(payloads)) == 1
 
 
+def test_a_reprint_after_a_stop_seen_only_as_state_4_is_a_new_job():
+    """A job cancelled during its self-test never ran, so the watch never armed
+    and the stop came from `state == 4` alone. Nothing then marked an ending
+    that the reprint could restart from: the same file printing again fired no
+    print_started, and its own cancel was silent."""
+    coord, hass = _coordinator()
+    _frame(coord, hass, **_printing(0, printJobTime=0, printLeftTime=0, withSelfTest=5))
+    first = _frame(coord, hass, **_printing(0, printJobTime=0, printLeftTime=0, state=4))
+    assert len(_events(first)) == 1
+    hass.events.clear()
+
+    hass.loop.advance(NOTIFY_LIVE_MIN_INTERVAL_SECS + 1)
+    _frame(coord, hass, **_printing(0, printJobTime=0, printLeftTime=900))
+    hass.loop.advance(NOTIFY_LIVE_MIN_INTERVAL_SECS + 1)
+    _frame(coord, hass, **_printing(30, printJobTime=300, printLeftTime=600))
+    hass.loop.advance(NOTIFY_LIVE_MIN_INTERVAL_SECS + 1)
+    again = _frame(coord, hass, **_printing(0, printJobTime=0, printLeftTime=0, state=4))
+
+    names = [e for e, _ in hass.events]
+    assert names.count("ha_creality_ws_print_started") == 1
+    assert names.count("ha_creality_ws_print_stopped") == 1
+    assert len(_events(again)) == 1
+
+
 def test_a_self_test_at_the_start_reads_starting_not_finishing():
     """R25, #125's log: "0% - 0s" with "Finishing" while the printer heated and
     self-tested. No estimate yet is not an estimate that ran out."""

@@ -643,6 +643,18 @@ class JobEndWatch:
         self.ended = False
         self.pending_since = None
 
+    def mark_ended(self) -> None:
+        """Record an end this watch did not see, so the next print restarts it.
+
+        For a stop known some other way: the baseline taken on a printer
+        already reporting one, or `state == 4` for a job never seen running
+        (cancelled during its self-test). Without it, a reprint of the same
+        file re-armed nothing, because a stop resets `printJobTime` and the
+        job clock never runs backwards.
+        """
+        self.reset()
+        self.ended = True
+
     def pending(self) -> bool:
         """Whether an end is waiting to be confirmed or ruled out."""
         return self.pending_since is not None

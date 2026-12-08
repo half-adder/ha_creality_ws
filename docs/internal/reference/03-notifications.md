@@ -102,7 +102,7 @@ Priority order, first match wins:
 The printer keeps reporting the last job's file and 100% indefinitely (`coordinator.py:765-769`). Until primed, frames only build a baseline:
 
 - Prime on the first frame carrying both a file name and a progress, or after `NOTIFY_PRIME_GRACE_SECS` = 10 s (`const.py:128`, `coordinator.py:865-871`).
-- `_prime_notification_state` (`coordinator.py:762-847`) marks already-true conditions as already notified: completion if progress >= 100 and not `print_finishing` (R81), the current error code (`787-790`), runout if `_runout_reported` (R82), finishing-soon if already inside the window (`797-800`), started always (`807`), stopped if the state is `stopped` (`808-814`).
+- `_prime_notification_state` (`coordinator.py:762-847`) marks already-true conditions as already notified: completion if progress >= 100 and not `print_finishing` (R81), the current error code (`787-790`), runout if `_runout_reported` (R82), finishing-soon if already inside the window (`797-800`), started always (`807`), stopped if the state is `stopped` (`808-814`), and then the stop watch is marked ended (`JobEndWatch.mark_ended`) so the next running frame is `RESTARTED`: a reprint of the same file after a stop never runs `printJobTime` backwards, and before this was neither announced nor its cancel.
 - The live card is baselined (`820`) and, when the printer is not busy and the card is enabled, a dismiss sentinel is sent for the live tag (`831-836`, kind `live:clear:adopt`), because `card_active` is in memory and a card from before the restart would otherwise never be removed (`822-830`).
 - Pinned by `tools/tests/test_notifications.py:84-174` (startup baseline, grace window, stale error).
 
@@ -197,7 +197,7 @@ Retirement:
 Two paths, both gated on `notify_completed` and both firing `ha_creality_ws_print_stopped`:
 
 - Watch path (`coordinator.py:945-946`, `1142-1199`): text uses the watch's remembered name and progress, `stopped` template fields are `device, filename, progress, nozzle, bed` (`notification_rules.py:283-289`). Retires the card, clears the finishing-soon reminder (`coordinator.py:1188-1194`), sets `_notified_stopped`.
-- State path (`coordinator.py:1035-1045`): `state == "stopped"` when `_notified_stopped` is still false, with the frame's progress.
+- State path (`coordinator.py:1035-1045`): `state == "stopped"` when `_notified_stopped` is still false, with the frame's progress. It also marks the watch ended, so a reprint after a job stopped during its self-test (never seen running) re-arms.
 
 Same payload shape and delivery as completed, `kind=stopped`, icon `mdi:stop-circle`, colour `#ffa726` (`notification_rules.py:859-863`).
 
